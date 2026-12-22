@@ -9,7 +9,7 @@ import numpy as np
 import plotly.graph_objects as go
 import joblib
 
-st.set_page_config(page_title="Stokta Tükenme Riski Tahmin Paneli", page_icon="📦", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Stokta Tükenme Riski Tahmin Paneli", page_icon="📦", layout="wide", initial_sidebar_state="collapsed")
 
 # --- Özel CSS (Temiz StokAI Analitik Paneli Tasarımı) ---
 st.markdown("""
@@ -197,6 +197,9 @@ def check_non_expiry(_model, _X, _flag, data_id):
     return len(rows), float((predicted == actual.to_numpy()).mean()), caught
 
 
+LEVELS_EN = {"YÜKSEK RİSK": "HIGH RISK", "ORTA RİSK": "MEDIUM RISK", "DÜŞÜK RİSK": "LOW RISK"}
+
+
 def risk_level(p):
     if p >= 70:
         return "YÜKSEK RİSK", "#ef4444"
@@ -229,15 +232,20 @@ def gauge_svg(prob, color, level):
     </div>
     """
 
-st.title("📦 Stokta Tükenme Riski Tahmin Paneli")
+_, lang_col = st.columns([8, 2])
+english = lang_col.radio("Dil / Language", ["Türkçe", "English"], horizontal=True,
+                         key="lang", label_visibility="collapsed") == "English"
 
-with st.sidebar:
-    st.header("Veri")
-    uploaded = st.file_uploader("inventory_management.csv", type=["csv"])
 
-source = uploaded if uploaded is not None else next((p for p in DATA_PATHS if os.path.exists(p) and os.path.getsize(p) > 100), None)
+def T(tr, en):
+    return en if english else tr
+
+
+st.title(T("📦 Stokta Tükenme Riski Tahmin Paneli", "📦 Stockout Risk Prediction Dashboard"))
+
+source = next((p for p in DATA_PATHS if os.path.exists(p) and os.path.getsize(p) > 100), None)
 if source is None:
-    st.error(f"Gerçek veri bulunamadı. `{DATA_PATH}` ekleyin veya soldan CSV yükleyin. Örnek veri gösterilmez.")
+    st.error(f"Gerçek veri bulunamadı. `{DATA_PATH}` ekleyin / Data file not found.")
     st.stop()
 try:
     df = load_data(source)
@@ -266,12 +274,12 @@ if can_predict:
         st.error(f"Model bu verilerle tahmin üretemedi: {e}")
         can_predict = False
 
-st.caption(f"{len(df):,} gerçek kayıt · {df['_date'].min():%d.%m.%Y} – {df['_date'].max():%d.%m.%Y}")
+st.caption(f"{len(df):,} {T('gerçek kayıt', 'real records')} · {df['_date'].min():%d.%m.%Y} – {df['_date'].max():%d.%m.%Y}")
 if df.duplicated(["Store_ID", "Product_ID", "_date"]).any():
     st.warning("Aynı mağaza, ürün ve tarih için birden fazla satır var (parti bazlı olabilir). "
                "Gecikme özellikleri ve grafikler eğitimdekinden farklı olabilir.")
 name_col = "Product_Name" if "Product_Name" in df.columns else "Product_ID"
-tab1, tab2 = st.tabs(["1. Ürün Risk Durumu", "2. Model Eğitim Sonuçları"])
+tab1, tab2 = st.tabs([T("1. Ürün Risk Durumu", "1. Product Risk"), T("2. Model Eğitim Sonuçları", "2. Model Training Results")])
 
 with tab1:
     last = df["_date"].max()
@@ -284,12 +292,12 @@ with tab1:
 
     left, right = st.columns([3, 8], gap="large")
     with left:
-        store = st.selectbox("Mağaza", sorted(latest["Store_ID"].astype(str).unique()))
-        search = st.text_input("Ürün ara", placeholder="Ürün adı...")
+        store = st.selectbox(T("Mağaza", "Store"), sorted(latest["Store_ID"].astype(str).unique()), key="store")
+        search = st.text_input(T("Ürün ara", "Search product"), placeholder=T("Ürün adı...", "Product name..."), key="search")
         items = latest[latest["Store_ID"].astype(str) == store]
         items = items[items[name_col].astype(str).str.contains(search, case=False, regex=False)]
         if items.empty:
-            st.info("Eşleşen ürün bulunamadı.")
+            st.info(T("Eşleşen ürün bulunamadı.", "No matching product."))
         ids = list(items["Product_ID"])
         if ids and st.session_state.get("pid") not in ids:
             st.session_state["pid"] = ids[0]
@@ -323,18 +331,18 @@ with tab1:
 
             with controls:
                 with st.container(border=True):
-                    st.markdown("**Envanter Ayarları**")
-                    st.caption("Başlangıç değerleri verinizden gelir. Değiştirerek senaryo deneyebilirsiniz.")
+                    st.markdown(T("**Envanter Ayarları**", "**Inventory Settings**"))
+                    st.caption(T("Başlangıç değerleri verinizden gelir. Değiştirerek senaryo deneyebilirsiniz.", "Starting values come from your data. Change them to try a scenario."))
 
                     def slider(label, col, low=0, high=100):
                         start = max(value(col), low)
                         return st.slider(label, low, max(high, start), start, key=f"{col}_{key}")
 
-                    stock = slider("Mevcut stok (adet)", "Opening_Inventory_Units", 0, 250)
-                    demand = slider("Günlük talep (adet)", "Effective_Demand_Units", 0, 100)
-                    lead = slider("Tedarik süresi (gün)", "Delivery_Lead_Time_Days", 1, 14)
-                    expiry = slider("Son kullanma süresine kalan (gün)", "Days_To_Expiry", 0, 365) if has_expiry else None
-                    promo = st.toggle("Aktif kampanya", value=bool(value("Promotion_Active")), key=f"promo_{key}")
+                    stock = slider(T("Mevcut stok (adet)", "Current stock (units)"), "Opening_Inventory_Units", 0, 250)
+                    demand = slider(T("Günlük talep (adet)", "Daily demand (units)"), "Effective_Demand_Units", 0, 100)
+                    lead = slider(T("Tedarik süresi (gün)", "Delivery lead time (days)"), "Delivery_Lead_Time_Days", 1, 14)
+                    expiry = slider(T("Son kullanma süresine kalan (gün)", "Days to expiry"), "Days_To_Expiry", 0, 365) if has_expiry else None
+                    promo = st.toggle(T("Aktif kampanya", "Active promotion"), value=bool(value("Promotion_Active")), key=f"promo_{key}")
 
             days_left = stock / demand if demand > 0 else None
             reorder_point = demand * lead
@@ -358,45 +366,45 @@ with tab1:
                 gauge, info = st.columns([2, 7])
                 with gauge:
                     if pd.isna(p):
-                        st.info("Risk hesaplanamadı (geçmiş veri eksik).")
+                        st.info(T("Risk hesaplanamadı (geçmiş veri eksik).", "Risk could not be calculated (missing history)."))
                     else:
                         level, color = risk_level(p)
-                        st.markdown(gauge_svg(int(round(p)), color, level), unsafe_allow_html=True)
+                        st.markdown(gauge_svg(int(round(p)), color, T(level, LEVELS_EN[level])).replace("TÜKENME RİSKİ", T("TÜKENME RİSKİ", "STOCKOUT RISK")), unsafe_allow_html=True)
                 with info:
                     k = st.columns(3)
-                    k[0].metric("Tükenmeye kalan süre", "—" if days_left is None else f"{days_left:.1f} gün")
-                    k[1].metric("Önerilen sipariş", f"{order:,} adet",
-                                help="Kural: talep × (tedarik süresi + 7 gün) − stok. Model çıktısı değildir.")
-                    k[2].metric("Son kullanma süresi", f"{expiry} gün" if has_expiry else "Yok")
+                    k[0].metric(T("Tükenmeye kalan süre", "Time until stockout"), "—" if days_left is None else f"{days_left:.1f} {T('gün', 'days')}")
+                    k[1].metric(T("Önerilen sipariş", "Suggested order"), f"{order:,} {T('adet', 'units')}",
+                                help=T("Kural: talep × (tedarik süresi + 7 gün) − stok. Model çıktısı değildir.", "Rule: demand × (lead time + 7 days) − stock. Not a model output."))
+                    k[2].metric(T("Son kullanma süresi", "Expiry"), f"{expiry} {T('gün', 'days')}" if has_expiry else T("Yok", "None"))
                     if not pd.isna(p):
                         if level == "YÜKSEK RİSK":
-                            st.error("Bu ürün tükenme riski altında.")
+                            st.error(T("Bu ürün tükenme riski altında.", "This product is at risk of running out."))
                         elif level == "ORTA RİSK":
-                            st.warning("Bu ürün takip edilmeli.")
+                            st.warning(T("Bu ürün takip edilmeli.", "This product should be monitored."))
                         else:
-                            st.success("Bu ürün için tükenme riski düşük.")
+                            st.success(T("Bu ürün için tükenme riski düşük.", "Stockout risk for this product is low."))
                 if not pd.isna(p) and not has_expiry:
-                    note = "Son kullanma tarihi olmayan ürün: model bu tür ürünlerle eğitilmedi, sonuç daha az güvenilirdir."
+                    note = T("Son kullanma tarihi olmayan ürün: model bu tür ürünlerle eğitilmedi, sonuç daha az güvenilirdir.", "Product without expiry date: the model was not trained on this type, so the result is less reliable.")
                     check = None
                     if "Out_Of_Stock_Flag" in df.columns:
                         check = check_non_expiry(model, X, df["Out_Of_Stock_Flag"], getattr(source, "file_id", str(source)))
                     if check:
-                        note += f" Geçmiş {check[0]:,} kayıtta doğruluk %{check[1] * 100:.1f}"
+                        note += T(f" Geçmiş {check[0]:,} kayıtta doğruluk %{check[1] * 100:.1f}", f" Accuracy on {check[0]:,} past records: {check[1] * 100:.1f}%")
                         if check[2] is not None:
-                            note += f", gerçek tükenmelerin %{check[2] * 100:.1f}'i yakalandı"
+                            note += T(f", gerçek tükenmelerin %{check[2] * 100:.1f}'i yakalandı", f", {check[2] * 100:.1f}% of real stockouts caught")
                         note += "."
                     st.caption(note)
 
             with chart:
                 with st.container(border=True):
-                    st.markdown("**7 Günlük Tahmini Stok Seviyesi**")
-                    st.caption("Talep sabit kalır ve yeni teslimat gelmezse. Model çıktısı değil, basit hesaptır.")
-                    days = ["Bugün"] + [f"{d}. Gün" for d in range(1, 8)]
+                    st.markdown(T("**7 Günlük Tahmini Stok Seviyesi**", "**7-Day Projected Stock Level**"))
+                    st.caption(T("Talep sabit kalır ve yeni teslimat gelmezse. Model çıktısı değil, basit hesaptır.", "Assumes constant demand and no new delivery. A simple calculation, not a model output."))
+                    days = [T("Bugün", "Today")] + [T(f"{d}. Gün", f"Day {d}") for d in range(1, 8)]
                     fig = go.Figure()
                     fig.add_trace(go.Scatter(x=days, y=[max(0, stock - demand * d) for d in range(8)],
-                                             name="Tahmini stok", mode="lines+markers", fill="tozeroy"))
+                                             name=T("Tahmini stok", "Projected stock"), mode="lines+markers", fill="tozeroy"))
                     fig.add_trace(go.Scatter(x=days, y=[reorder_point] * 8, mode="lines",
-                                             name="Yeniden sipariş noktası (talep × tedarik)",
+                                             name=T("Yeniden sipariş noktası (talep × tedarik)", "Reorder point (demand × lead time)"),
                                              line=dict(dash="dash", color="#f59e0b")))
                     fig.update_layout(height=360, margin=dict(l=10, r=10, t=20, b=10),
                                       legend=dict(orientation="h", y=1.1))
@@ -404,10 +412,10 @@ with tab1:
 
 with tab2:
     results = [
-        ("Stokta tükenme tahmini: model karşılaştırması", "outputs/07_clean_model_comparison.csv"),
-        ("En önemli özellikler", "outputs/08_clean_feature_importance.png"),
-        ("Satış tahmini: model karşılaştırması", "outputs/09_regression_comparison.csv"),
-        ("Gerçek ve tahmin edilen satış", "outputs/10_actual_vs_predicted_sales.png"),
+        (T("Stokta tükenme tahmini: model karşılaştırması", "Stockout prediction: model comparison"), "outputs/07_clean_model_comparison.csv"),
+        (T("En önemli özellikler", "Most important features"), "outputs/08_clean_feature_importance.png"),
+        (T("Satış tahmini: model karşılaştırması", "Sales forecasting: model comparison"), "outputs/09_regression_comparison.csv"),
+        (T("Gerçek ve tahmin edilen satış", "Actual vs predicted sales"), "outputs/10_actual_vs_predicted_sales.png"),
     ]
     for title, path in results:
         if os.path.exists(path):
