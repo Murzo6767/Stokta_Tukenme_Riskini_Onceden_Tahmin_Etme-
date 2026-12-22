@@ -311,22 +311,71 @@ with tab1:
         if len(chosen):
             i = chosen.index[0]
             item = chosen.iloc[0]
-            with st.container(border=True):
+            key = f"{store}_{item['Product_ID']}"
+
+            def value(col, default=0):
+                v = pd.to_numeric(item.get(col), errors="coerce")
+                return default if pd.isna(v) else int(round(float(v)))
+
+            has_expiry = not pd.isna(item.get("Days_To_Expiry"))
+            card = st.container(border=True)
+            controls, chart = st.columns([4, 6], gap="medium")
+
+            with controls:
+                with st.container(border=True):
+                    st.markdown("**Envanter Ayarları**")
+                    st.caption("Başlangıç değerleri verinizden gelir. Değiştirerek senaryo deneyebilirsiniz.")
+
+                    def slider(label, col, low=0, high=100):
+                        start = max(value(col), low)
+                        return st.slider(label, low, max(high, start), start, key=f"{col}_{key}")
+
+                    stock = slider("Mevcut stok (adet)", "Opening_Inventory_Units", 0, 250)
+                    demand = slider("Günlük talep (adet)", "Effective_Demand_Units", 0, 100)
+                    lead = slider("Tedarik süresi (gün)", "Delivery_Lead_Time_Days", 1, 14)
+                    expiry = slider("Son kullanma süresine kalan (gün)", "Days_To_Expiry", 0, 365) if has_expiry else None
+                    promo = st.toggle("Aktif kampanya", value=bool(value("Promotion_Active")), key=f"promo_{key}")
+
+            days_left = stock / demand if demand > 0 else None
+            reorder_point = demand * lead
+            order = max(0, demand * (lead + 7) - stock)
+
+            p = risks[i]
+            if not pd.isna(p):
+                row = X.loc[[i]].copy()
+                changes = {"Opening_Inventory_Units": stock, "Effective_Demand_Units": demand,
+                           "Delivery_Lead_Time_Days": lead, "Promotion_Active": int(promo)}
+                if has_expiry:
+                    changes["Days_To_Expiry"] = expiry
+                for col, new in changes.items():
+                    if col in row.columns:
+                        row[col] = new
+                p = predict(model, row)[0] * 100
+
+            with card:
                 st.subheader(str(item[name_col]))
                 st.caption(f"{store} · {item.get('Category', '')} · {last:%d.%m.%Y}")
-                p = risks[i]
-                if pd.isna(p):
-                    st.info("Bu ürün için risk hesaplanamadı (geçmiş veri eksik).")
-                else:
-                    level, color = risk_level(p)
-                    st.markdown(gauge_svg(int(round(p)), color, level), unsafe_allow_html=True)
-                    if level == "YÜKSEK RİSK":
-                        st.error("Bu ürün tükenme riski altında.")
-                    elif level == "ORTA RİSK":
-                        st.warning("Bu ürün takip edilmeli.")
+                gauge, info = st.columns([2, 7])
+                with gauge:
+                    if pd.isna(p):
+                        st.info("Risk hesaplanamadı (geçmiş veri eksik).")
                     else:
-                        st.success("Bu ürün için tükenme riski düşük.")
-                if not pd.isna(p) and pd.isna(item.get("Days_To_Expiry")):
+                        level, color = risk_level(p)
+                        st.markdown(gauge_svg(int(round(p)), color, level), unsafe_allow_html=True)
+                with info:
+                    k = st.columns(3)
+                    k[0].metric("Tükenmeye kalan süre", "—" if days_left is None else f"{days_left:.1f} gün")
+                    k[1].metric("Önerilen sipariş", f"{order:,} adet",
+                                help="Kural: talep × (tedarik süresi + 7 gün) − stok. Model çıktısı değildir.")
+                    k[2].metric("Son kullanma süresi", f"{expiry} gün" if has_expiry else "Yok")
+                    if not pd.isna(p):
+                        if level == "YÜKSEK RİSK":
+                            st.error("Bu ürün tükenme riski altında.")
+                        elif level == "ORTA RİSK":
+                            st.warning("Bu ürün takip edilmeli.")
+                        else:
+                            st.success("Bu ürün için tükenme riski düşük.")
+                if not pd.isna(p) and not has_expiry:
                     note = "Son kullanma tarihi olmayan ürün: model bu tür ürünlerle eğitilmedi, sonuç daha az güvenilirdir."
                     check = None
                     if "Out_Of_Stock_Flag" in df.columns:
@@ -337,7 +386,21 @@ with tab1:
                             note += f", gerçek tükenmelerin %{check[2] * 100:.1f}'i yakalandı"
                         note += "."
                     st.caption(note)
-                st.metric("Mevcut stok (adet)", f"{item['Opening_Inventory_Units']:,.0f}")
+
+            with chart:
+                with st.container(border=True):
+                    st.markdown("**7 Günlük Tahmini Stok Seviyesi**")
+                    st.caption("Talep sabit kalır ve yeni teslimat gelmezse. Model çıktısı değil, basit hesaptır.")
+                    days = ["Bugün"] + [f"{d}. Gün" for d in range(1, 8)]
+                    fig = go.Figure()
+                    fig.add_trace(go.Scatter(x=days, y=[max(0, stock - demand * d) for d in range(8)],
+                                             name="Tahmini stok", mode="lines+markers", fill="tozeroy"))
+                    fig.add_trace(go.Scatter(x=days, y=[reorder_point] * 8, mode="lines",
+                                             name="Yeniden sipariş noktası (talep × tedarik)",
+                                             line=dict(dash="dash", color="#f59e0b")))
+                    fig.update_layout(height=360, margin=dict(l=10, r=10, t=20, b=10),
+                                      legend=dict(orientation="h", y=1.1))
+                    st.plotly_chart(fig, use_container_width=True)
 
 with tab2:
     results = [
