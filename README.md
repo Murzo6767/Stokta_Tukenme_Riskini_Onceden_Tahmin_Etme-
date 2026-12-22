@@ -1,0 +1,1 @@
+# Stokta_Tukenme_Riskini_Onceden_Tahmin_Etme-
