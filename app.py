@@ -242,7 +242,22 @@ def T(tr, en):
     return en if english else tr
 
 
-st.title(T("📦 Stokta Tükenme Riski Tahmin Paneli", "📦 Stockout Risk Prediction Dashboard"))
+st.markdown(f"""
+<div class="top-header">
+  <div class="brand-wrap">
+    <div class="brand-icon">📦</div>
+    <div>
+      <p class="brand-title">{T("Stokta Tükenme Riski Tahmin Paneli", "Stockout Risk Prediction Dashboard")}</p>
+      <p class="brand-sub">{T("XGBoost (Temiz) Stokta Tükenme Riski ve Talep Tahmini", "XGBoost (Clean) Stockout Risk and Demand Prediction")}</p>
+    </div>
+  </div>
+  <div class="badge-row">
+    <span class="pill">● {T("Veri Seti: <strong>100 Bin Satır</strong>", "Dataset: <strong>100K Rows</strong>")}</span>
+    <span class="pill pill-blue">● {T("En İyi Model", "Best Model")}: <strong>XGBoost F1 0.9859</strong></span>
+    <span class="pill pill-green">● ROC-AUC: <strong>1.0000</strong></span>
+  </div>
+</div>
+""", unsafe_allow_html=True)
 
 source = next((p for p in DATA_PATHS if os.path.exists(p) and os.path.getsize(p) > 100), None)
 if source is None:
