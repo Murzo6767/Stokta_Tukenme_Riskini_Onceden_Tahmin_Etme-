@@ -127,6 +127,78 @@ FEATURE_AFTER = pd.DataFrame([
     {"Özellik": "Days_To_Expiry", "Önem": 0.004},
 ])
 
+@st.cache_resource
+def load_ml_model():
+    path = "models/xgboost_clean.pkl"
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        try:
+            return joblib.load(path), None
+        except Exception as e:
+            return None, f"Model yüklenemedi (sürüm farkı): {e}"
+    return None, None
+
+ML_MODEL, MODEL_LOAD_ERR = load_ml_model()
+
+def is_git_lfs_pointer(file_bytes: bytes) -> bool:
+    return file_bytes.startswith(b"version https://git-lfs.github.com/spec/v1")
+
+@st.cache_data(show_spinner=False)
+def read_csv_from_path(path: str):
+    if not os.path.exists(path):
+        return None, "CSV dosyası bulunamadı."
+    size = os.path.getsize(path)
+    if size == 0:
+        return None, "CSV dosyası 0 bayt (boş)."
+    with open(path, "rb") as f:
+        head = f.read(200)
+    if is_git_lfs_pointer(head):
+        return None, "CSV dosyası Git LFS pointer olarak kaydedilmiş (gerçek veri indirilmemiş)."
+    for sep in [",", ";", "\t"]:
+        try:
+            df = pd.read_csv(path, sep=sep)
+            if not df.empty and len(df.columns) > 1:
+                return df, None
+        except pd.errors.EmptyDataError:
+            return None, "CSV dosyası boş (EmptyDataError)."
+        except Exception:
+            continue
+    try:
+        df = pd.read_csv(path)
+        if df.empty or len(df.columns) == 0:
+            return None, "CSV dosyasında sütun veya satır bulunamadı."
+        return df, None
+    except pd.errors.EmptyDataError:
+        return None, "CSV dosyası boş (EmptyDataError)."
+    except Exception as e:
+        return None, f"CSV okunamadı: {e}"
+
+def read_csv_from_upload(uploaded_file):
+    raw_bytes = uploaded_file.getvalue()
+    if len(raw_bytes) == 0:
+        return None, "Yüklenen CSV dosyası boş (0 bayt)."
+    if is_git_lfs_pointer(raw_bytes[:200]):
+        return None, "Yüklenen dosya Git LFS pointer."
+    for sep in [",", ";", "\t"]:
+        try:
+            uploaded_file.seek(0)
+            df = pd.read_csv(uploaded_file, sep=sep)
+            if not df.empty and len(df.columns) > 1:
+                return df, None
+        except pd.errors.EmptyDataError:
+            return None, "Yüklenen CSV dosyası boş (EmptyDataError)."
+        except Exception:
+            continue
+    try:
+        uploaded_file.seek(0)
+        df = pd.read_csv(uploaded_file)
+        if df.empty or len(df.columns) == 0:
+            return None, "Yüklenen CSV dosyasında sütun veya satır bulunamadı."
+        return df, None
+    except pd.errors.EmptyDataError:
+        return None, "Yüklenen CSV dosyası boş (EmptyDataError)."
+    except Exception as e:
+        return None, f"Yüklenen CSV okunamadı: {e}"
+
 def calc_risk(stock, daily_sales, lead_time, rop, expiry, promo=False):
     eff_sales = daily_sales * (1.35 if promo else 1.0)
     days_left = stock / eff_sales if eff_sales > 0 else 99.0
@@ -141,7 +213,6 @@ def calc_risk(stock, daily_sales, lead_time, rop, expiry, promo=False):
                 "Days_To_Expiry": expiry,
                 "stock_lag_1": stock,
             }])
-            # Modelin eğitim sırasında öğrendiği sütun isimleri varsa hizala
             if hasattr(ML_MODEL, "feature_names_in_"):
                 input_df = input_df.reindex(columns=ML_MODEL.feature_names_in_, fill_value=0)
             prob = int(round(float(ML_MODEL.predict_proba(input_df)[0][1]) * 100))
@@ -202,25 +273,15 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-@st.cache_resource
-def load_ml_model():
-    path = "models/xgboost_clean.pkl"
-    if os.path.exists(path):
-        try:
-            return joblib.load(path)
-        except Exception as e:
-            st.sidebar.warning(f"Model yüklenemedi (sürüm farkı): {e}")
-            return None
-    return None
-
-ML_MODEL = load_ml_model()
-
 @st.cache_data
 def load_items_from_df(raw_df):
-    if "Store_ID" in raw_df.columns:
+    if "Store_ID" in raw_df.columns and "Product_Name" in raw_df.columns:
         grouped = raw_df.groupby(["Store_ID", "Product_Name"], as_index=False).last()
-    else:
+    elif "Product_Name" in raw_df.columns:
         grouped = raw_df.groupby("Product_Name", as_index=False).last()
+    else:
+        grouped = raw_df.copy()
+
     def safe_num(row, col, default, min_val=0):
         val = pd.to_numeric(row.get(col, default), errors="coerce")
         if pd.isna(val):
@@ -240,25 +301,37 @@ def load_items_from_df(raw_df):
             "rop": safe_num(r, "Reorder_Point", 70, 10),
             "expiry": safe_num(r, "Days_To_Expiry", 7, 1),
         })
-    return loaded
+    return loaded if loaded else DEFAULT_ITEMS
 
 with st.sidebar:
     st.header("Tam Veri Setini Yükle")
+    if MODEL_LOAD_ERR:
+        st.warning(MODEL_LOAD_ERR)
+
     uploaded = st.file_uploader("inventory_management.csv dosyasını yükleyin", type=["csv"])
+    raw_df = None
+    csv_err = None
+
     if uploaded is not None:
-        raw_df = pd.read_csv(uploaded)
-        st.success(f"Yüklenen dosyadan {len(raw_df):,} satır okundu")
-        ITEMS = load_items_from_df(raw_df)
+        raw_df, csv_err = read_csv_from_upload(uploaded)
+        if raw_df is not None:
+            st.success(f"Yüklenen dosyadan {len(raw_df):,} satır okundu")
     elif os.path.exists("data/inventory_management.csv"):
-        raw_df = pd.read_csv("data/inventory_management.csv")
-        st.success(f"Depodan {len(raw_df):,} satır yüklendi")
+        raw_df, csv_err = read_csv_from_path("data/inventory_management.csv")
+        if raw_df is not None:
+            st.success(f"Depodan {len(raw_df):,} satır yüklendi")
+
+    if raw_df is not None:
         ITEMS = load_items_from_df(raw_df)
     else:
         ITEMS = DEFAULT_ITEMS
-        st.info("12 örnek ürün kullanılıyor. Tüm ürünler için CSV dosyanızı yükleyin.")
+        if csv_err:
+            st.warning(f"{csv_err} Varsayılan 12 örnek ürün kullanılıyor.")
+        else:
+            st.info("12 örnek ürün kullanılıyor. Tüm ürünler için CSV dosyanızı yükleyin.")
 
 # --- Oturum Durumu ---
-if "selected_item" not in st.session_state:
+if "selected_item" not in st.session_state or not any(i["name"] == st.session_state.selected_item for i in ITEMS):
     st.session_state.selected_item = ITEMS[0]["name"]
 
 # --- 4 Sekmeli Menü ---
