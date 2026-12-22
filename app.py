@@ -96,7 +96,7 @@ def model_features(model):
     return [str(n) for n in names] if names is not None else []
 
 
-@st.cache_data(show_spinner="CSV okunuyor...")
+@st.cache_resource(show_spinner="CSV okunuyor...", max_entries=1)
 def load_data(source):
     if isinstance(source, str):
         with open(source, "rb") as f:
@@ -144,8 +144,9 @@ def load_data(source):
     return df.sort_values(["Store_ID", "Product_ID", "_date"], kind="stable").reset_index(drop=True)
 
 
-@st.cache_data(show_spinner="Özellikler hazırlanıyor...")
-def build_features(df, features):
+@st.cache_resource(show_spinner="Özellikler hazırlanıyor...", max_entries=1)
+def build_features(_df, features, data_id):
+    df = _df
     """Not defterindeki (Cell 3 ve 6B) özellik mühendisliğinin aynısı."""
     out = df.copy()
     keys = ["Store_ID", "Product_ID"]
@@ -236,7 +237,7 @@ else:
     if not features:
         st.error("Modelde özellik adları yok; eğitimde DataFrame ile fit edilmeli.")
     else:
-        X, missing = build_features(df, features)
+        X, missing = build_features(df, features, getattr(source, "file_id", str(source)))
         if missing:
             st.error(f"Tahmin yapılamıyor, CSV'de bu özellikler için sütun eksik: {missing}")
 
@@ -301,7 +302,7 @@ with tab1:
                     st.info("Bu ürün için risk hesaplanamadı (geçmiş veya son kullanma tarihi bilgisi eksik).")
                 else:
                     level, color = risk_level(p)
-                    st.html(gauge_svg(int(round(p)), color, level))
+                    st.markdown(gauge_svg(int(round(p)), color, level), unsafe_allow_html=True)
                     if level == "YÜKSEK RİSK":
                         st.error("Bu ürün tükenme riski altında.")
                     elif level == "ORTA RİSK":
