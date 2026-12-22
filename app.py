@@ -3,7 +3,6 @@ import os
 import re
 import gzip
 import zipfile
-import glob
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -188,35 +187,6 @@ def risk_level(p):
     return "DÜŞÜK RİSK", "#10b981"
 
 
-def number(row, col):
-    v = pd.to_numeric(row.get(col), errors="coerce")
-    return None if pd.isna(v) else float(v)
-
-def gauge_svg(prob, color, level):
-    r = 52
-    circ = 2 * np.pi * r
-    arc = circ * 0.72
-    offset = arc * (1 - prob / 100.0)
-    badge_bg = "#fee2e2" if prob >= 70 else ("#fef3c7" if prob >= 35 else "#dcfce7")
-    return f"""
-    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;">
-      <svg width="150" height="125" viewBox="0 0 140 120">
-        <circle cx="70" cy="70" r="{r}" fill="none" stroke="#e2e8f0" stroke-width="13"
-                stroke-linecap="round" stroke-dasharray="{arc:.1f} {circ:.1f}"
-                transform="rotate(140 70 70)" />
-        <circle cx="70" cy="70" r="{r}" fill="none" stroke="{color}" stroke-width="13"
-                stroke-linecap="round" stroke-dasharray="{arc - offset:.1f} {circ:.1f}"
-                transform="rotate(140 70 70)" />
-        <text x="70" y="68" text-anchor="middle" font-size="28" font-weight="800" fill="#0f172a">{prob}%</text>
-        <text x="70" y="86" text-anchor="middle" font-size="8.5" font-weight="700" fill="#64748b">TÜKENME RİSKİ</text>
-      </svg>
-      <div style="background:{badge_bg};color:{color};font-size:11px;font-weight:700;padding:4px 12px;border-radius:999px;margin-top:-6px;">
-        ● {level}
-      </div>
-    </div>
-    """
-
-
 st.title("📦 Stokta Tükenme Riski Tahmin Paneli")
 
 with st.sidebar:
@@ -258,88 +228,55 @@ st.caption(f"{len(df):,} gerçek kayıt · {df['_date'].min():%d.%m.%Y} – {df[
 if df.duplicated(["Store_ID", "Product_ID", "_date"]).any():
     st.warning("Aynı mağaza, ürün ve tarih için birden fazla satır var (parti bazlı olabilir). "
                "Gecikme özellikleri ve grafikler eğitimdekinden farklı olabilir.")
-target = next((c for c in df.columns if "stockout" in c.lower() and set(df[c].dropna().unique()) <= {0, 1}), None)
 name_col = "Product_Name" if "Product_Name" in df.columns else "Product_ID"
-demand_col = next((c for c in ("Effective_Demand_Units", "Baseline_Demand_Units") if c in df.columns), None)
-
-tab1, tab2, tab3 = st.tabs(["1. Ürün Risk Tahmini", "2. Tüm Ürünler", "3. Model Sonuçları"])
+tab1, tab2 = st.tabs(["1. Ürün Risk Durumu", "2. Model Eğitim Sonuçları"])
 
 with tab1:
-    c1, c2, c3 = st.columns(3)
-    store = c1.selectbox("Mağaza", sorted(df["Store_ID"].astype(str).unique()))
-    in_store = df[df["Store_ID"].astype(str) == store]
-    labels = in_store.drop_duplicates("Product_ID", keep="last").set_index("Product_ID")[name_col].to_dict()
-    pid = c2.selectbox("Ürün", list(labels), format_func=lambda p: f"{labels[p]} ({p})")
-    history = in_store[in_store["Product_ID"] == pid]
-    dates = list(history["_date"].dt.date.unique())
-    day = c3.selectbox("Tarih", dates[::-1])
-    history = history[history["_date"].dt.date <= day]
-    idx = history.index[-1]
-    row = df.loc[idx]
-
-    stock = number(row, "Opening_Inventory_Units")
-    # seçilen günden ÖNCEKİ 7 kaydın ortalaması (gün sonu bilgisi kullanılmaz)
-    avg = history[demand_col].iloc[:-1].tail(7).mean() if demand_col else np.nan
-    lead = number(row, "Delivery_Lead_Time_Days")
-    reorder_qty = number(row, "Reorder_Quantity_Units")
-    ready = can_predict and X.loc[idx].notna().all()
-
-    left, right = st.columns([2, 7])
-    with left:
-        if ready:
-            p = int(round(float(predict(model, X.loc[[idx]])[0]) * 100))
-            level, color = risk_level(p)
-            st.html(gauge_svg(p, color, level))
-        else:
-            st.info("Model tahmini yok: 7 günlük geçmiş eksik veya ürünün son kullanma tarihi yok (model bu tür kayıtlarla eğitilmedi)")
-    with right:
-        st.subheader(f"{labels[pid]} · {day:%d.%m.%Y}")
-        k = st.columns(4)
-        k[0].metric("Açılış stoku", "—" if stock is None else f"{stock:,.0f}")
-        k[1].metric("Ort. günlük talep (önceki 7 kayıt)", "—" if pd.isna(avg) else f"{avg:,.1f}")
-        k[2].metric("Stok kaç gün yeter", "—" if stock is None or not avg > 0 else f"{stock / avg:,.1f}")
-        k[3].metric("Tedarik süresi (gün)", "—" if lead is None else f"{lead:,.0f}")
-        if reorder_qty is not None:
-            st.write(f"**Verideki sipariş miktarı:** {reorder_qty:,.0f} adet")
-        if target and not pd.isna(row[target]):
-            st.write(f"**Verideki gerçek sonuç ({target}):** {'Tükendi' if row[target] == 1 else 'Tükenmedi'}")
-
-    recent = history.tail(60)
-    fig = go.Figure()
-    for col, label in [("Opening_Inventory_Units", "Açılış stoku"), (demand_col, "Talep"), ("Closing_Inventory_Units", "Kapanış stoku")]:
-        if col and col in recent.columns:
-            fig.add_trace(go.Scatter(x=recent["_date"], y=recent[col], name=label, mode="lines"))
-    fig.update_layout(title="Gerçek geçmiş (son 60 kayıt)", height=360, margin=dict(l=10, r=10, t=50, b=10))
-    st.plotly_chart(fig, use_container_width=True)
-
-    if ready:
-        with st.expander("Senaryo dene (varsayımsal değerler)"):
-            editable = [c for c in ("Opening_Inventory_Units", "Effective_Demand_Units",
-                                    "Baseline_Demand_Units", "Received_Inventory_Units") if c in X.columns]
-            scenario = X.loc[[idx]].copy()
-            for col in editable:
-                base = number(row, col) or 0.0
-                scenario[col] = st.number_input(col, min_value=0.0, value=base, key=f"{store}_{pid}_{day}_{col}")
-            st.metric("Senaryo riski", f"%{predict(model, scenario)[0] * 100:.0f}")
-
-with tab2:
-    latest = df[df["_date"] == df["_date"].max()]
-    st.subheader(f"Son tarih: {df['_date'].max():%d.%m.%Y}")
-    table = latest[list(dict.fromkeys(["Store_ID", "Product_ID", name_col, "Opening_Inventory_Units"]))].copy()
+    last = df["_date"].max()
+    latest = df[df["_date"] == last]
+    table = pd.DataFrame({
+        "Mağaza": latest["Store_ID"],
+        "Ürün": latest[name_col],
+        "Stok (adet)": latest["Opening_Inventory_Units"],
+    })
+    table["Risk (%)"] = np.nan
+    table["Durum"] = "Hesaplanamadı"
     if can_predict:
         usable = X.loc[latest.index].dropna()
         if len(usable):
-            table.loc[usable.index, "Risk (%)"] = (predict(model, usable) * 100).round(1)
-            table = table.sort_values("Risk (%)", ascending=False)
-    st.dataframe(table, use_container_width=True, hide_index=True)
+            risk = predict(model, usable) * 100
+            table.loc[usable.index, "Risk (%)"] = risk.round(1)
+            table.loc[usable.index, "Durum"] = [risk_level(p)[0] for p in risk]
 
-with tab3:
-    files = sorted(glob.glob("outputs/*.csv") + glob.glob("outputs/*.png"))
-    if not files:
-        st.info("outputs/ klasöründe dosya bulunamadı.")
-    for path in files:
-        st.subheader(os.path.basename(path))
-        if path.endswith(".csv"):
-            st.dataframe(pd.read_csv(path), use_container_width=True, hide_index=True)
-        else:
-            st.image(path)
+    st.subheader(f"{last:%d.%m.%Y} tarihli ürün durumu")
+    store = st.selectbox("Mağaza", ["Tümü"] + sorted(table["Mağaza"].astype(str).unique()))
+    if store != "Tümü":
+        table = table[table["Mağaza"].astype(str) == store]
+
+    counts = table["Durum"].value_counts()
+    k = st.columns(3)
+    k[0].metric("🔴 Yüksek risk", int(counts.get("YÜKSEK RİSK", 0)))
+    k[1].metric("🟠 Orta risk", int(counts.get("ORTA RİSK", 0)))
+    k[2].metric("🟢 Düşük risk", int(counts.get("DÜŞÜK RİSK", 0)))
+
+    icons = {"YÜKSEK RİSK": "🔴 ", "ORTA RİSK": "🟠 ", "DÜŞÜK RİSK": "🟢 "}
+    table = table.sort_values("Risk (%)", ascending=False)
+    table["Durum"] = table["Durum"].map(lambda d: icons.get(d, "⚪ ") + d)
+    st.dataframe(table, use_container_width=True, hide_index=True)
+    if (table["Risk (%)"].isna()).any():
+        st.caption("⚪ Hesaplanamadı: geçmiş veya son kullanma tarihi bilgisi eksik ürünler.")
+
+with tab2:
+    results = [
+        ("Stokta tükenme tahmini: model karşılaştırması", "outputs/07_clean_model_comparison.csv"),
+        ("En önemli özellikler", "outputs/08_clean_feature_importance.png"),
+        ("Satış tahmini: model karşılaştırması", "outputs/09_regression_comparison.csv"),
+        ("Gerçek ve tahmin edilen satış", "outputs/10_actual_vs_predicted_sales.png"),
+    ]
+    for title, path in results:
+        if os.path.exists(path):
+            st.subheader(title)
+            if path.endswith(".csv"):
+                st.dataframe(pd.read_csv(path), use_container_width=True, hide_index=True)
+            else:
+                st.image(path)
