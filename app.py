@@ -146,8 +146,8 @@ def load_data(source):
 
 @st.cache_resource(show_spinner="Özellikler hazırlanıyor...", max_entries=1)
 def build_features(_df, features, data_id):
+    # Not defterindeki (Cell 3 ve 6B) özellik mühendisliğinin aynısı
     df = _df
-    """Not defterindeki (Cell 3 ve 6B) özellik mühendisliğinin aynısı."""
     out = df.copy()
     keys = ["Store_ID", "Product_ID"]
     lags = [
