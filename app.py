@@ -182,7 +182,7 @@ def predict(model, X):
 
 def scorable(X):
     # Son kullanma tarihi boş olabilir (XGBoost boş değeri kabul eder); diğer alanlar dolu olmalı
-    return X.drop(columns=["Days_To_Expiry"], errors="ignore").notna().all(axis=1)
+    return X.drop(columns=["Days_To_Expiry", "Standard_Shelf_Life_Days"], errors="ignore").notna().all(axis=1)
 
 
 @st.cache_resource(show_spinner="Kontrol ediliyor...", max_entries=1)
