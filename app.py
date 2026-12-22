@@ -6,6 +6,7 @@ import zipfile
 import streamlit as st
 import pandas as pd
 import numpy as np
+import plotly.express as px
 import plotly.graph_objects as go
 import joblib
 
@@ -279,7 +280,12 @@ if df.duplicated(["Store_ID", "Product_ID", "_date"]).any():
     st.warning("Aynı mağaza, ürün ve tarih için birden fazla satır var (parti bazlı olabilir). "
                "Gecikme özellikleri ve grafikler eğitimdekinden farklı olabilir.")
 name_col = "Product_Name" if "Product_Name" in df.columns else "Product_ID"
-tab1, tab2 = st.tabs([T("1. Ürün Risk Durumu", "1. Product Risk"), T("2. Model Eğitim Sonuçları", "2. Model Training Results")])
+tab1, tab2, tab3, tab4 = st.tabs([
+    T("1. Ürün Risk Tahmini", "1. Product Risk"),
+    T("2. Model Karşılaştırması", "2. Model Comparison"),
+    T("3. Veri Seti ve Sızıntı", "3. Data and Leakage"),
+    T("4. Sistem Genel Bakış", "4. System Overview"),
+])
 
 with tab1:
     last = df["_date"].max()
@@ -410,17 +416,116 @@ with tab1:
                                       legend=dict(orientation="h", y=1.1))
                     st.plotly_chart(fig, use_container_width=True)
 
+FEATURE_BEFORE = pd.DataFrame([
+    {"Özellik": "Active_Batch_Count", "Önem": 0.630, "Tür": "Veri Sızıntısı"},
+    {"Özellik": "Applied_Discount_Percent", "Önem": 0.036, "Tür": "Geçerli"},
+    {"Özellik": "Effective_Demand_Units", "Önem": 0.018, "Tür": "Geçerli"},
+    {"Özellik": "Opening_Inventory_Units", "Önem": 0.014, "Tür": "Geçerli"},
+    {"Özellik": "Batch_ID", "Önem": 0.008, "Tür": "Veri Sızıntısı"},
+    {"Özellik": "Record_ID", "Önem": 0.007, "Tür": "Veri Sızıntısı"},
+    {"Özellik": "Baseline_Demand_Units", "Önem": 0.005, "Tür": "Geçerli"},
+])
+
+FEATURE_AFTER = pd.DataFrame([
+    {"Özellik": "Opening_Inventory_Units", "Önem": 0.490},
+    {"Özellik": "Effective_Demand_Units", "Önem": 0.260},
+    {"Özellik": "Baseline_Demand_Units", "Önem": 0.130},
+    {"Özellik": "stock_lag_1", "Önem": 0.025},
+    {"Özellik": "Received_Inventory_Units", "Önem": 0.008},
+    {"Özellik": "Product_ID (PROD_057)", "Önem": 0.007},
+    {"Özellik": "Expiring_Today_Units", "Önem": 0.006},
+    {"Özellik": "Store_ID (STORE_03)", "Önem": 0.005},
+    {"Özellik": "Days_To_Expiry", "Önem": 0.004},
+])
+
+# ===================== SEKME 2: MODEL KARŞILAŞTIRMASI =====================
 with tab2:
-    results = [
-        (T("Stokta tükenme tahmini: model karşılaştırması", "Stockout prediction: model comparison"), "outputs/07_clean_model_comparison.csv"),
-        (T("En önemli özellikler", "Most important features"), "outputs/08_clean_feature_importance.png"),
-        (T("Satış tahmini: model karşılaştırması", "Sales forecasting: model comparison"), "outputs/09_regression_comparison.csv"),
-        (T("Gerçek ve tahmin edilen satış", "Actual vs predicted sales"), "outputs/10_actual_vs_predicted_sales.png"),
-    ]
-    for title, path in results:
+    names = {
+        "XGBoost": "XGBoost", "Logistic Regression": "Lojistik Regresyon",
+        "Decision Tree": "Karar Ağacı", "Random Forest": "Rastgele Orman",
+    }
+    metric_names = {
+        "Accuracy": T("Doğruluk (Accuracy)", "Accuracy"), "Precision": T("Kesinlik (Precision)", "Precision"),
+        "Recall": T("Duyarlılık (Recall)", "Recall"), "F1-Score": T("F1-Skoru", "F1-Score"),
+        "ROC-AUC": "ROC-AUC", "Train_Time_Sec": T("Süre (sn)", "Time (s)"), "R2_Score": "R²",
+    }
+
+    with st.container(border=True):
+        st.subheader(T("Sınıflandırma Modelleri (Veri Sızıntısından Arındırılmış)", "Classification Models (Leakage Columns Removed)"))
+        path = "outputs/07_clean_model_comparison.csv"
         if os.path.exists(path):
-            st.subheader(title)
-            if path.endswith(".csv"):
-                st.dataframe(pd.read_csv(path), use_container_width=True, hide_index=True)
-            else:
-                st.image(path)
+            results = pd.read_csv(path)
+            if not english:
+                for en, tr in names.items():
+                    results["Model"] = results["Model"].str.replace(en, tr, regex=False)
+                results["Model"] = results["Model"].str.replace("(Clean)", "(Temiz)", regex=False)
+            results = results.rename(columns=metric_names)
+            st.dataframe(results, use_container_width=True, hide_index=True)
+            metric, score = T("Metrik", "Metric"), T("Skor", "Score")
+            melted = results.melt(
+                id_vars="Model",
+                value_vars=[metric_names[m] for m in ("Precision", "Recall", "F1-Score", "ROC-AUC")],
+                var_name=metric, value_name=score,
+            )
+            fig = px.bar(melted, x="Model", y=score, color=metric, barmode="group", range_y=[0.7, 1.01],
+                         color_discrete_sequence=["#0284c7", "#f59e0b", "#10b981", "#6366f1"])
+            fig.update_layout(height=320)
+            st.plotly_chart(fig, use_container_width=True)
+
+    with st.container(border=True):
+        st.subheader(T("Talep Tahmini Modelleri (Regresyon)", "Demand Forecasting Models (Regression)"))
+        path = "outputs/09_regression_comparison.csv"
+        if os.path.exists(path):
+            st.dataframe(pd.read_csv(path).rename(columns=metric_names), use_container_width=True, hide_index=True)
+
+# ===================== SEKME 3: VERİ SETİ VE SIZINTI =====================
+with tab3:
+    st.warning(T(
+        "**Sızıntı Temizliği:** `Active_Batch_Count` (~%63 önem), `Record_ID`, `Batch_ID` ve `Product_Name` "
+        "sütunları çıkarıldı. Temiz model ağırlıklı olarak `Opening_Inventory_Units`, `Effective_Demand_Units`, "
+        "`Baseline_Demand_Units` ve `stock_lag_1` özelliklerini kullanıyor.",
+        "**Leakage Cleanup:** the columns `Active_Batch_Count` (~63% importance), `Record_ID`, `Batch_ID` and "
+        "`Product_Name` were removed. The clean model mainly uses `Opening_Inventory_Units`, "
+        "`Effective_Demand_Units`, `Baseline_Demand_Units` and `stock_lag_1`.",
+    ))
+    labels = {"Özellik": T("Özellik", "Feature"), "Önem": T("Önem", "Importance"), "Tür": T("Tür", "Type")}
+    kinds = {"Veri Sızıntısı": T("Veri Sızıntısı", "Data Leakage"), "Geçerli": T("Geçerli", "Valid")}
+    c1, c2 = st.columns(2)
+    with c1:
+        with st.container(border=True):
+            st.subheader(T("Sızıntı Temizliği Öncesi", "Before Leakage Cleanup"))
+            before = FEATURE_BEFORE.assign(Tür=FEATURE_BEFORE["Tür"].map(kinds))
+            fb = px.bar(before.sort_values("Önem"), x="Önem", y="Özellik", orientation="h", color="Tür", labels=labels,
+                        color_discrete_map={kinds["Veri Sızıntısı"]: "#ef4444", kinds["Geçerli"]: "#64748b"})
+            fb.update_layout(height=320)
+            st.plotly_chart(fb, use_container_width=True)
+    with c2:
+        with st.container(border=True):
+            st.subheader(T("Sızıntı Temizliği Sonrası (Temiz)", "After Leakage Cleanup (Clean)"))
+            fa = px.bar(FEATURE_AFTER.sort_values("Önem"), x="Önem", y="Özellik", orientation="h", labels=labels,
+                        color_discrete_sequence=["#10b981"])
+            fa.update_layout(height=320)
+            st.plotly_chart(fa, use_container_width=True)
+
+# ===================== SEKME 4: SİSTEM GENEL BAKIŞ =====================
+with tab4:
+    with st.container(border=True):
+        st.subheader(T("Uçtan Uca Makine Öğrenmesi Akış Mimarisi", "End-to-End Machine Learning Pipeline"))
+        steps = [
+            (T("1. Veri Kaynağı", "1. Data Source"),
+             T("100.000 satırlık sentetik Süpermarket Envanter ve Talep CSV veri seti",
+               "Synthetic supermarket inventory and demand CSV with 100,000 rows")),
+            (T("2. Temizlik ve Sızıntı", "2. Cleaning and Leakage"),
+             T("Active_Batch_Count, Record_ID, Batch_ID ve Product_Name çıkarıldı",
+               "Removed Active_Batch_Count, Record_ID, Batch_ID and Product_Name")),
+            (T("3. Özellik Mühendisliği", "3. Feature Engineering"),
+             T("1/7 günlük gecikmeler, hareketli ortalamalar, kronolojik %80/%20 ayrım",
+               "1 and 7 day lags, rolling averages, chronological 80/20 split")),
+            (T("4. Model Eğitimi", "4. Model Training"), "XGBoost: F1 = 0.9859, ROC-AUC = 1.0000"),
+            (T("5. StokAI Paneli", "5. StokAI Dashboard"),
+             T("Etkileşimli risk göstergesi, kaydırıcılar ve 7 günlük stok tahmini",
+               "Interactive risk gauge, sliders and 7-day stock projection")),
+        ]
+        for col, (title, desc) in zip(st.columns(5), steps):
+            col.markdown(f"<div class='mini-kpi' style='min-height:140px;'><strong>{title}</strong><br>"
+                         f"<span style='font-size:12px;color:#475569;'>{desc}</span></div>", unsafe_allow_html=True)
