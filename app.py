@@ -1,5 +1,8 @@
+import io
 import os
 import re
+import gzip
+import zipfile
 import glob
 import streamlit as st
 import pandas as pd
@@ -97,13 +100,37 @@ def model_features(model):
 def load_data(source):
     if isinstance(source, str):
         with open(source, "rb") as f:
-            head = f.read(100)
+            raw = f.read()
     else:
-        head = source.getvalue()[:100]
-        source.seek(0)
-    if head.startswith(b"version https://git-lfs"):
+        raw = source.getvalue()
+    if raw.startswith(b"version https://git-lfs"):
         raise ValueError("CSV bir Git LFS işaretçisi; gerçek veri indirilmemiş (git lfs pull).")
-    df = pd.read_csv(source, sep=None, engine="python")
+
+    # zip / gzip / Excel dosyası .csv adıyla kaydedilmiş olabilir
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    df = None
+    if raw[:2] == b"PK":
+        archive = zipfile.ZipFile(io.BytesIO(raw))
+        inner = next((n for n in archive.namelist() if n.lower().endswith(".csv")), None)
+        if inner:
+            raw = archive.read(inner)
+        else:
+            df = pd.read_excel(io.BytesIO(raw))
+
+    if df is None:
+        encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            text = raw.decode("cp1254", errors="replace")
+        lines = text.splitlines()
+        header = lines[0] if lines else ""
+        sep = max([",", ";", "\t", "|"], key=header.count)
+        if header.count(sep) == 0 or len(lines) < 2:
+            raise ValueError(f"Dosya bir tablo değil. Boyut: {len(raw):,} bayt, "
+                             f"{len(lines)} satır. İlk 200 karakter: {text[:200]!r}")
+        df = pd.read_csv(io.StringIO(text), sep=sep, low_memory=False)
 
     missing = [c for c in ("Store_ID", "Product_ID", "Opening_Inventory_Units") if c not in df.columns]
     date_col = next((c for c in df.columns if c.lower() in ("date", "record_date", "transaction_date")), None)
@@ -230,7 +257,7 @@ if source is None:
 try:
     df = load_data(source)
 except Exception as e:
-    st.error(str(e))
+    st.error(f"CSV yüklenemedi: {e}")
     st.stop()
 
 model, model_err = load_model()
