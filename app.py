@@ -187,6 +187,30 @@ def risk_level(p):
     return "DÜŞÜK RİSK", "#10b981"
 
 
+def gauge_svg(prob, color, level):
+    r = 52
+    circ = 2 * np.pi * r
+    arc = circ * 0.72
+    offset = arc * (1 - prob / 100.0)
+    badge_bg = "#fee2e2" if prob >= 70 else ("#fef3c7" if prob >= 35 else "#dcfce7")
+    return f"""
+    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;">
+      <svg width="150" height="125" viewBox="0 0 140 120">
+        <circle cx="70" cy="70" r="{r}" fill="none" stroke="#e2e8f0" stroke-width="13"
+                stroke-linecap="round" stroke-dasharray="{arc:.1f} {circ:.1f}"
+                transform="rotate(140 70 70)" />
+        <circle cx="70" cy="70" r="{r}" fill="none" stroke="{color}" stroke-width="13"
+                stroke-linecap="round" stroke-dasharray="{arc - offset:.1f} {circ:.1f}"
+                transform="rotate(140 70 70)" />
+        <text x="70" y="68" text-anchor="middle" font-size="28" font-weight="800" fill="#0f172a">{prob}%</text>
+        <text x="70" y="86" text-anchor="middle" font-size="8.5" font-weight="700" fill="#64748b">TÜKENME RİSKİ</text>
+      </svg>
+      <div style="background:{badge_bg};color:{color};font-size:11px;font-weight:700;padding:4px 12px;border-radius:999px;margin-top:-6px;">
+        ● {level}
+      </div>
+    </div>
+    """
+
 st.title("📦 Stokta Tükenme Riski Tahmin Paneli")
 
 with st.sidebar:
@@ -234,37 +258,57 @@ tab1, tab2 = st.tabs(["1. Ürün Risk Durumu", "2. Model Eğitim Sonuçları"])
 with tab1:
     last = df["_date"].max()
     latest = df[df["_date"] == last]
-    table = pd.DataFrame({
-        "Mağaza": latest["Store_ID"],
-        "Ürün": latest[name_col],
-        "Stok (adet)": latest["Opening_Inventory_Units"],
-    })
-    table["Risk (%)"] = np.nan
-    table["Durum"] = "Hesaplanamadı"
+    risks = pd.Series(np.nan, index=latest.index)
     if can_predict:
         usable = X.loc[latest.index].dropna()
         if len(usable):
-            risk = predict(model, usable) * 100
-            table.loc[usable.index, "Risk (%)"] = risk.round(1)
-            table.loc[usable.index, "Durum"] = [risk_level(p)[0] for p in risk]
+            risks.loc[usable.index] = predict(model, usable) * 100
 
-    st.subheader(f"{last:%d.%m.%Y} tarihli ürün durumu")
-    store = st.selectbox("Mağaza", ["Tümü"] + sorted(table["Mağaza"].astype(str).unique()))
-    if store != "Tümü":
-        table = table[table["Mağaza"].astype(str) == store]
+    left, right = st.columns([3, 8], gap="large")
+    with left:
+        store = st.selectbox("Mağaza", sorted(latest["Store_ID"].astype(str).unique()))
+        search = st.text_input("Ürün ara", placeholder="Ürün adı...")
+        items = latest[latest["Store_ID"].astype(str) == store]
+        items = items[items[name_col].astype(str).str.contains(search, case=False, regex=False)]
+        if items.empty:
+            st.info("Eşleşen ürün bulunamadı.")
+        ids = list(items["Product_ID"])
+        if ids and st.session_state.get("pid") not in ids:
+            st.session_state["pid"] = ids[0]
+        with st.container(height=520):
+            for i, item in items.sort_values(name_col).iterrows():
+                p = risks[i]
+                icon = "⚪" if pd.isna(p) else {"YÜKSEK RİSK": "🔴", "ORTA RİSK": "🟠", "DÜŞÜK RİSK": "🟢"}[risk_level(p)[0]]
+                st.button(
+                    f"{icon} {item[name_col]}",
+                    key=f"item_{store}_{item['Product_ID']}",
+                    use_container_width=True,
+                    type="primary" if st.session_state.get("pid") == item["Product_ID"] else "secondary",
+                    on_click=st.session_state.__setitem__,
+                    args=("pid", item["Product_ID"]),
+                )
 
-    counts = table["Durum"].value_counts()
-    k = st.columns(3)
-    k[0].metric("🔴 Yüksek risk", int(counts.get("YÜKSEK RİSK", 0)))
-    k[1].metric("🟠 Orta risk", int(counts.get("ORTA RİSK", 0)))
-    k[2].metric("🟢 Düşük risk", int(counts.get("DÜŞÜK RİSK", 0)))
-
-    icons = {"YÜKSEK RİSK": "🔴 ", "ORTA RİSK": "🟠 ", "DÜŞÜK RİSK": "🟢 "}
-    table = table.sort_values("Risk (%)", ascending=False)
-    table["Durum"] = table["Durum"].map(lambda d: icons.get(d, "⚪ ") + d)
-    st.dataframe(table, use_container_width=True, hide_index=True)
-    if (table["Risk (%)"].isna()).any():
-        st.caption("⚪ Hesaplanamadı: geçmiş veya son kullanma tarihi bilgisi eksik ürünler.")
+    with right:
+        chosen = items[items["Product_ID"] == st.session_state.get("pid")]
+        if len(chosen):
+            i = chosen.index[0]
+            item = chosen.iloc[0]
+            with st.container(border=True):
+                st.subheader(str(item[name_col]))
+                st.caption(f"{store} · {item.get('Category', '')} · {last:%d.%m.%Y}")
+                p = risks[i]
+                if pd.isna(p):
+                    st.info("Bu ürün için risk hesaplanamadı (geçmiş veya son kullanma tarihi bilgisi eksik).")
+                else:
+                    level, color = risk_level(p)
+                    st.html(gauge_svg(int(round(p)), color, level))
+                    if level == "YÜKSEK RİSK":
+                        st.error("Bu ürün tükenme riski altında.")
+                    elif level == "ORTA RİSK":
+                        st.warning("Bu ürün takip edilmeli.")
+                    else:
+                        st.success("Bu ürün için tükenme riski düşük.")
+                st.metric("Mevcut stok (adet)", f"{item['Opening_Inventory_Units']:,.0f}")
 
 with tab2:
     results = [
