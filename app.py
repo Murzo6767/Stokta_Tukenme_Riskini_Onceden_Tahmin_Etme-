@@ -180,6 +180,23 @@ def predict(model, X):
     return model.predict_proba(X)[:, 1]
 
 
+def scorable(X):
+    # Son kullanma tarihi boş olabilir (XGBoost boş değeri kabul eder); diğer alanlar dolu olmalı
+    return X.drop(columns=["Days_To_Expiry"], errors="ignore").notna().all(axis=1)
+
+
+@st.cache_resource(show_spinner="Kontrol ediliyor...", max_entries=1)
+def check_non_expiry(_model, _X, _flag, data_id):
+    """Son kullanma tarihi olmayan kayıtlarda tahmin ile gerçek sonucu karşılaştırır."""
+    rows = _X[_X["Days_To_Expiry"].isna() & scorable(_X)]
+    if rows.empty:
+        return None
+    predicted = predict(_model, rows) >= 0.5
+    actual = _flag.loc[rows.index] == 1
+    caught = predicted[actual.to_numpy()].mean() if actual.any() else None
+    return len(rows), float((predicted == actual.to_numpy()).mean()), caught
+
+
 def risk_level(p):
     if p >= 70:
         return "YÜKSEK RİSK", "#ef4444"
@@ -261,7 +278,7 @@ with tab1:
     latest = df[df["_date"] == last]
     risks = pd.Series(np.nan, index=latest.index)
     if can_predict:
-        usable = X.loc[latest.index].dropna()
+        usable = X.loc[latest.index][scorable(X.loc[latest.index])]
         if len(usable):
             risks.loc[usable.index] = predict(model, usable) * 100
 
@@ -299,7 +316,7 @@ with tab1:
                 st.caption(f"{store} · {item.get('Category', '')} · {last:%d.%m.%Y}")
                 p = risks[i]
                 if pd.isna(p):
-                    st.info("Bu ürün için risk hesaplanamadı (geçmiş veya son kullanma tarihi bilgisi eksik).")
+                    st.info("Bu ürün için risk hesaplanamadı (geçmiş veri eksik).")
                 else:
                     level, color = risk_level(p)
                     st.markdown(gauge_svg(int(round(p)), color, level), unsafe_allow_html=True)
@@ -309,6 +326,17 @@ with tab1:
                         st.warning("Bu ürün takip edilmeli.")
                     else:
                         st.success("Bu ürün için tükenme riski düşük.")
+                if not pd.isna(p) and pd.isna(item.get("Days_To_Expiry")):
+                    note = "Son kullanma tarihi olmayan ürün: model bu tür ürünlerle eğitilmedi, sonuç daha az güvenilirdir."
+                    check = None
+                    if "Out_Of_Stock_Flag" in df.columns:
+                        check = check_non_expiry(model, X, df["Out_Of_Stock_Flag"], getattr(source, "file_id", str(source)))
+                    if check:
+                        note += f" Geçmiş {check[0]:,} kayıtta doğruluk %{check[1] * 100:.1f}"
+                        if check[2] is not None:
+                            note += f", gerçek tükenmelerin %{check[2] * 100:.1f}'i yakalandı"
+                        note += "."
+                    st.caption(note)
                 st.metric("Mevcut stok (adet)", f"{item['Opening_Inventory_Units']:,.0f}")
 
 with tab2:
