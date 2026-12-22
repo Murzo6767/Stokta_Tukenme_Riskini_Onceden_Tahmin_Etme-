@@ -75,8 +75,8 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-DATA_PATH = "data/inventory_management.csv"
-DATA_PATHS = [DATA_PATH, DATA_PATH + ".gz", "data/inventory_management.zip"]
+DATA_PATH = "inventory_management.csv"
+DATA_PATHS = [DATA_PATH, "data/inventory_management.csv", "inventory_management.zip"]
 MODEL_PATH = "models/xgboost_clean.pkl"
 
 
@@ -291,7 +291,7 @@ with tab1:
             level, color = risk_level(p)
             st.html(gauge_svg(p, color, level))
         else:
-            st.info("Model tahmini yok (bu ürün için en az 7 günlük geçmiş gerekir)")
+            st.info("Model tahmini yok: 7 günlük geçmiş eksik veya ürünün son kullanma tarihi yok (model bu tür kayıtlarla eğitilmedi)")
     with right:
         st.subheader(f"{labels[pid]} · {day:%d.%m.%Y}")
         k = st.columns(4)
