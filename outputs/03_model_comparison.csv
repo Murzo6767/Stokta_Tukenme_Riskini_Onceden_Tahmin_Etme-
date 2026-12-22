@@ -1,0 +1,6 @@
+Model,Accuracy,Precision,Recall,F1-Score,ROC-AUC,Train_Time_Sec
+XGBoost (Tuned),0.9992,0.9859,0.9894,0.9876,1.0,535.41
+Logistic Regression,0.9943,0.8574,1.0,0.9232,0.9999,10.43
+XGBoost (Default),0.9983,0.9621,0.9894,0.9756,0.9999,36.16
+Decision Tree,0.9912,0.8355,0.9257,0.8783,0.961,15.42
+Random Forest,0.8045,0.1238,0.7752,0.2135,0.8795,4.08

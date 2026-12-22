@@ -1,0 +1,4 @@
+Model,MAE,RMSE,R2_Score,Train_Time_Sec
+Random Forest Regressor,0.005,0.104,0.9999,116.61
+XGBoost Regressor,0.012,0.128,0.9998,2.2
+Ridge Regression,0.606,1.362,0.9795,1.02
