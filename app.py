@@ -207,8 +207,8 @@ st.markdown(f"""
   </div>
   <div class="badge-row">
     <span class="pill">● {T("Veri Seti: <strong>100 Bin Satır</strong>", "Dataset: <strong>100K Rows</strong>")}</span>
-    <span class="pill pill-blue">● {T("En İyi Model (aynı gün)", "Best Model (same day)")}: <strong>XGBoost F1 0.9859</strong></span>
-    <span class="pill pill-green">● ROC-AUC ({T("aynı gün", "same day")}): <strong>1.0000</strong></span>
+    <span class="pill pill-blue">● {T("En İyi Model ", "Best Model ")}: <strong>XGBoost F1 0.9859</strong></span>
+    <span class="pill pill-green">● ROC-AUC ({T", "")}): <strong>1.0000</strong></span>
   </div>
 </div>
 """, unsafe_allow_html=True)
