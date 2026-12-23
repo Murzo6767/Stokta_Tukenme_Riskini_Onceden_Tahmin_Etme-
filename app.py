@@ -231,12 +231,12 @@ with tab1:
         items = items[items["Product_Name"].str.contains(search, case=False, regex=False)]
         if items.empty:
             st.info(T("Eşleşen ürün bulunamadı.", "No matching product."))
+        items = items.sort_values("Product_Name", key=lambda s: s.str.lower())
         ids = list(items["Product_ID"])
         if ids and st.session_state.get("pid") not in ids:
             st.session_state["pid"] = ids[0]
-        # en riskli ürünler üstte
         with st.container(height=620):
-            for i in risks.loc[items.index].sort_values(ascending=False).index:
+            for i in items.index:
                 item = items.loc[i]
                 st.button(
                     f"{risk_level(risks[i])[2]} {item['Product_Name']}  ·  %{risks[i] * 100:.0f}",
