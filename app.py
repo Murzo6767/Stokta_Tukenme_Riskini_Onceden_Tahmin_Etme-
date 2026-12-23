@@ -4,99 +4,97 @@ import math
 import streamlit as st
 import pandas as pd
 import numpy as np
-import plotly.express as px
 import plotly.graph_objects as go
+import plotly.express as px
 import joblib
 
-st.set_page_config(page_title="Stokta Tükenme Riski Tahmin Paneli", page_icon="📦",
+st.set_page_config(page_title="StokAI · Stokta Tükenme Riski", page_icon="📦",
                    layout="wide", initial_sidebar_state="collapsed")
 
-# --- Özel CSS (Temiz StokAI Analitik Paneli Tasarımı) ---
 st.markdown("""
 <style>
-    .stApp { background-color: #f8fafc; }
-    .block-container { padding-top: 4rem; padding-bottom: 2rem; max-width: 1400px; }
-    .top-header {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-        background: #ffffff; padding: 14px 20px; border-radius: 14px;
-        border: 1px solid #e2e8f0; margin-bottom: 16px;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    }
-    .brand-wrap { display: flex; align-items: center; gap: 12px; }
-    .brand-icon {
-        width: 40px; height: 40px; border-radius: 10px; background: #0284c7;
-        color: white; display: flex; align-items: center; justify-content: center;
-        font-size: 20px; font-weight: bold;
-    }
-    .brand-title { font-size: 19px; font-weight: 700; color: #0f172a; margin: 0; line-height: 1.2; }
-    .brand-sub { font-size: 12.5px; color: #64748b; margin: 0; }
-    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; }
-    .pill {
-        font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px;
-        border: 1px solid #e2e8f0; background: #f8fafc; color: #334155;
-    }
-    .pill-blue { background: #eff6ff; border-color: #bae6fd; color: #0369a1; }
-    .pill-green { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
-    .card {
-        background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px;
-        padding: 18px 20px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-        margin-bottom: 14px;
-    }
-    .mini-kpi {
-        background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;
-        padding: 12px 14px;
-    }
-    .mini-kpi-label { font-size: 12px; color: #64748b; margin-bottom: 4px; }
-    .mini-kpi-val { font-size: 20px; font-weight: 700; color: #0f172a; }
-    .alert-high {
-        background: #fef2f2; border: 1px solid #fecaca; color: #991b1b;
-        border-radius: 10px; padding: 12px 16px; font-size: 13.5px; margin-top: 14px;
-    }
-    .alert-med {
-        background: #fffbeb; border: 1px solid #fde68a; color: #92400e;
-        border-radius: 10px; padding: 12px 16px; font-size: 13.5px; margin-top: 14px;
-    }
-    .alert-low {
-        background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46;
-        border-radius: 10px; padding: 12px 16px; font-size: 13.5px; margin-top: 14px;
-    }
-    .risk-badge {
-        font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
-        display: inline-block;
-    }
-    .risk-high { background: #fee2e2; color: #dc2626; }
-    .risk-med { background: #fef3c7; color: #d97706; }
-    .risk-low { background: #dcfce7; color: #16a34a; }
-    div.stButton > button {
-        border-radius: 10px; font-weight: 600; border: 1px solid #e2e8f0;
-    }
+.block-container { padding-top: 3.5rem; max-width: 1500px; }
+.head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;
+        background:#eff6fc; border:1px solid #e2e8f0; border-radius:18px; padding:16px 22px; margin-bottom:14px; }
+.head h1 { font-size:20px; margin:0; padding:0; color:#12344d; }
+.pill { background:#fff; border-radius:999px; padding:6px 14px; font-size:12.5px; font-weight:600; color:#0e7490; margin-left:6px; }
 </style>
 """, unsafe_allow_html=True)
 
-
 DATA_PATH = "inventory_management.csv"
-MODEL_PATH = "models/forecast_model.pkl"
-INFO_PATH = "outputs/forecast_info.json"
+V8_PATH = "outputs_v8/stockout_v8_models.pkl"
+V3_PATH = "models/forecast_model.pkl"
 KEYS = ["Store_ID", "Product_ID"]
-HORIZON = 3
-HIGH_RISK = 0.40  # test döneminde bu aralıktaki kayıtların yaklaşık yarısı gerçekten tükendi
+ALL_HORIZONS = [1, 3, 7, 15]
+HORIZON = 3  # mevcut 3 günlük model
+TEST_START = pd.Timestamp("2025-07-25")
 
 
-@st.cache_resource
-def load_model():
-    with open(INFO_PATH, encoding="utf-8") as f:
-        info = json.load(f)
-    return joblib.load(MODEL_PATH), info
-
-
+# ---------------- veri, özellikler, modeller ----------------
 @st.cache_resource(show_spinner="CSV...")
 def load_data():
     df = pd.read_csv(DATA_PATH)
     df["Date"] = pd.to_datetime(df["Date"], format="mixed")
+    df["Category"] = df["Category"].str.strip().str.title()
     return df.sort_values(KEYS + ["Date"]).reset_index(drop=True)
 
 
-# Tahmin_Modeli.ipynb ile birebir aynı özellikler
+def v8_features(v8):
+    """V8 defterindeki (V8-4) özelliklerin aynısı."""
+    HORIZONS = [1, 3, 7, 15]
+    G = ["Store_ID", "Product_ID"]
+    g = v8.groupby(G, sort=False)
+
+    def roll(col, w, how):
+        return getattr(g[col].rolling(w, min_periods=w), how)().reset_index(level=[0, 1], drop=True)
+
+    base = pd.DataFrame(index=v8.index)
+    for col in ["Closing_Inventory_Units", "Opening_Inventory_Units", "Received_Inventory_Units",
+                "Effective_Demand_Units", "Actual_Sales_Units", "Delivery_Lead_Time_Days"]:
+        base[col] = v8[col]
+    base["sales_mean_7"] = roll("Actual_Sales_Units", 7, "mean")
+    base["days_of_cover"] = v8["Closing_Inventory_Units"] / base["sales_mean_7"].clip(lower=.1)
+
+    # replenishment: learn how many days an order usually takes, from past orders and receipts
+    errors = []
+    for lag in [1, 2, 3, 4]:
+        gap = (v8["Received_Inventory_Units"] - g["Reorder_Quantity_Units"].shift(lag)).abs()
+        err = gap.groupby([v8["Store_ID"], v8["Product_ID"]]).expanding(min_periods=5).mean()
+        errors.append(err.reset_index(level=[0, 1], drop=True).sort_index())
+    errors = pd.concat(errors, axis=1, keys=[1, 2, 3, 4])
+    usual_lag = errors.fillna(1e9).idxmin(axis=1).astype(int)
+    base["usual_delivery_lag"] = usual_lag
+    for h in HORIZONS:
+        incoming = pd.Series(0.0, index=v8.index)
+        for age in [1, 2, 3, 4]:  # only orders placed up to day t-1
+            due_in = usual_lag - age
+            incoming += g["Reorder_Quantity_Units"].shift(age).where((due_in >= 1) & (due_in <= h), 0).fillna(0)
+        base[f"incoming_{h}"] = incoming
+        base[f"cover_with_incoming_{h}"] = (v8["Closing_Inventory_Units"] + incoming) / base["sales_mean_7"].clip(lower=.1)
+    base["tomorrow_weekday"] = (v8["Date"] + pd.Timedelta(days=1)).dt.dayofweek
+
+    wide = base.copy()
+    for lag in [1, 2, 3, 7, 14]:
+        wide[f"sales_lag_{lag}"] = g["Actual_Sales_Units"].shift(lag)
+        wide[f"closing_lag_{lag}"] = g["Closing_Inventory_Units"].shift(lag)
+    for w in [3, 7, 14, 28]:
+        wide[f"demand_mean_{w}"] = roll("Effective_Demand_Units", w, "mean")
+        wide[f"demand_max_{w}"] = roll("Effective_Demand_Units", w, "max")
+        wide[f"demand_std_{w}"] = roll("Effective_Demand_Units", w, "std")
+        wide[f"stockouts_{w}"] = roll("Out_Of_Stock_Flag", w, "sum")
+        wide[f"promo_days_{w}"] = roll("Promotion_Active", w, "sum")
+    for col in ["Out_Of_Stock_Flag", "Effective_Demand_Units"]:  # product and store tendency so far
+        hist = g[col].expanding().mean().reset_index(level=[0, 1], drop=True)
+        wide[f"history_{col}"] = hist
+    wide["other_stores_demand"] = v8.groupby(["Date", "Product_ID"])["Effective_Demand_Units"].transform("mean")
+    for col in ["Days_To_Expiry", "Near_Expiry_Units", "Standard_Shelf_Life_Days", "Is_Perishable",
+                "Promotion_Active", "Base_Price_USD", "month"]:
+        wide[col] = v8["Date"].dt.month if col == "month" else v8[col]
+    for col in ["Store_ID", "Product_ID", "Category"]:
+        wide[col + "_code"] = v8[col].astype("category").cat.codes
+    return base, wide
+
+
 def make_features(df):
     """df must be sorted by store, product and date, with one row per day."""
     g = df.groupby(KEYS, sort=False)
@@ -126,42 +124,86 @@ def make_features(df):
     X["Category"] = df["Category"]
     return X
 
+
+@st.cache_resource(show_spinner="Model...")
+def load_models():
+    if os.path.exists(V8_PATH):
+        try:
+            return joblib.load(V8_PATH), None, None
+        except Exception as e:
+            error = str(e)
+    else:
+        error = None
+    with open("outputs/forecast_info.json", encoding="utf-8") as f:
+        info = json.load(f)
+    return None, (joblib.load(V3_PATH), info), error
+
+
 @st.cache_resource(show_spinner="...")
-def latest_forecasts():
-    """Her ürünün son günü için sonraki HORIZON günün tükenme olasılığı."""
+def all_features(use_v8):
     df = load_data()
-    model, info = load_model()
-    X = make_features(df)
-    latest = df[df["Date"] == df["Date"].max()]
-    X = X.loc[latest.index]
-    risk = pd.Series(model.predict_proba(X[info["features"]])[:, 1], index=latest.index)
-    return latest, X, risk
+    if use_v8:
+        return v8_features(df)
+    return make_features(df), None
 
 
-def gauge_svg(prob, color, level):
-    r = 52
-    circ = 2 * np.pi * r
-    arc = circ * 0.72
-    offset = arc * (1 - prob / 100.0)
-    badge_bg = "#fee2e2" if prob >= 70 else ("#fef3c7" if prob >= 35 else "#dcfce7")
-    return f"""
-    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;">
-      <svg width="150" height="125" viewBox="0 0 140 120">
-        <circle cx="70" cy="70" r="{r}" fill="none" stroke="#e2e8f0" stroke-width="13"
-                stroke-linecap="round" stroke-dasharray="{arc:.1f} {circ:.1f}"
-                transform="rotate(140 70 70)" />
-        <circle cx="70" cy="70" r="{r}" fill="none" stroke="{color}" stroke-width="13"
-                stroke-linecap="round" stroke-dasharray="{arc - offset:.1f} {circ:.1f}"
-                transform="rotate(140 70 70)" />
-        <text x="70" y="68" text-anchor="middle" font-size="28" font-weight="800" fill="#0f172a">{prob}%</text>
-        <text x="70" y="86" text-anchor="middle" font-size="8.5" font-weight="700" fill="#64748b">TÜKENME RİSKİ</text>
-      </svg>
-      <div style="background:{badge_bg};color:{color};font-size:11px;font-weight:700;padding:4px 12px;border-radius:999px;margin-top:-6px;">
-        ● {level}
-      </div>
-    </div>
-    """
+sigmoid = lambda z: 1 / (1 + np.exp(-z))
+logit = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 1e-6)))
 
+
+def predict(frames, model_name):
+    """frames = (base, wide). Dönen: {süre: (risk dizisi, eşik, talep dizisi veya None)}"""
+    out = {}
+    if v8_bundle is None:
+        model, info = v3
+        out[3] = (model.predict_proba(frames[0][info["features"]])[:, 1], info["threshold"], None)
+        return out
+    sets = {"base": frames[0], "wide": frames[1]}
+    previous = None
+    for h in ALL_HORIZONS:
+        part = v8_bundle["risk"][h]
+        raw = {n: m.predict_proba(sets[kind])[:, 1] for n, (kind, m) in part["models"].items()}
+        if model_name == "V8":
+            a, b = part["calibration"]
+            risk = sigmoid(a * logit(np.column_stack(list(raw.values())) @ part["weights"]) + b)
+            if previous is not None:  # uzun süre, kısa süreden daha az riskli olamaz
+                risk = np.maximum(risk, previous)
+            previous = risk
+            threshold = part.get("threshold", 0.25)
+        else:
+            risk = raw[model_name]
+            saved = comparison_v8
+            match = saved[(saved["Days"] == h) & (saved["Model"] == model_name)] if saved is not None else []
+            threshold = float(match["Threshold"].iloc[0]) if len(match) else 0.25
+        demand = np.clip(v8_bundle["demand"][h].predict(frames[1]), 0, None)
+        out[h] = (risk, threshold, demand)
+    return out
+
+
+@st.cache_resource(show_spinner="...", max_entries=12)
+def predict_date(day, model_name):
+    df = load_data()
+    base, wide = all_features(v8_bundle is not None)
+    index = df.index[df["Date"] == day]
+    return index, predict((base.loc[index], None if wide is None else wide.loc[index]), model_name)
+
+
+@st.cache_resource(max_entries=1)
+def actual_outcomes():
+    df = load_data()
+    g = df.groupby(KEYS)["Out_Of_Stock_Flag"]
+    out = {}
+    for h in ALL_HORIZONS:
+        shifted = pd.concat([g.shift(-k) for k in range(1, h + 1)], axis=1)
+        out[h] = shifted.max(axis=1).where(shifted.notna().all(axis=1))
+    return out
+
+
+def read_csv(path):
+    return pd.read_csv(path) if os.path.exists(path) else None
+
+
+# ---------------- arayüz yardımcıları ----------------
 _, lang_col = st.columns([8, 2])
 english = lang_col.radio("Dil / Language", ["Türkçe", "English"], horizontal=True,
                          key="lang", label_visibility="collapsed") == "English"
@@ -171,180 +213,93 @@ def T(tr, en):
     return en if english else tr
 
 
+def num(value, digits=2):
+    text = f"{value:,.{digits}f}"
+    return text if english else text.replace(",", "§").replace(".", ",").replace("§", ".")
+
+
+def pct(p, digits=2):
+    return f"{num(p * 100, digits)}%" if english else f"%{num(p * 100, digits)}"
+
+
+def level(p, threshold):
+    if p >= max(0.40, threshold):
+        return T("Yüksek", "High"), "#c9404d"
+    if p >= threshold:
+        return T("Orta", "Medium"), "#d97706"
+    return T("Düşük", "Low"), "#15803d"
+
+
+def ring(p, color):
+    length = 2 * math.pi * 52
+    return (f'<svg width="140" height="140" viewBox="0 0 130 130">'
+            f'<circle cx="65" cy="65" r="52" fill="none" stroke="#eef2f6" stroke-width="11"/>'
+            f'<circle cx="65" cy="65" r="52" fill="none" stroke="{color}" stroke-width="11" '
+            f'stroke-dasharray="{p * length:.1f} {length:.1f}" transform="rotate(-90 65 65)"/>'
+            f'<text x="65" y="66" text-anchor="middle" font-size="21" font-weight="800" fill="#12344d">{pct(p)}</text>'
+            f'<text x="65" y="84" text-anchor="middle" font-size="9" fill="#64748b">{T("ML RİSKİ", "ML RISK")}</text></svg>')
+
+
+# ---------------- yükleme ----------------
 try:
-    model, info = load_model()
     df = load_data()
-    latest, latest_X, risks = latest_forecasts()
+    v8_bundle, v3, v8_error = load_models()
 except Exception as e:
     st.error(T(f"Yükleme hatası: {e}", f"Loading error: {e}"))
     st.stop()
 
-MEDIUM_RISK = info["threshold"]
-comparison = pd.read_csv("outputs/11_forecast_comparison.csv")
-chosen_row = comparison[comparison["Model"] == info["model"]].iloc[0]
-rule_row = comparison[comparison["Model"].str.startswith("Simple rule")].iloc[0]
-by_group = pd.read_csv("outputs/12_forecast_by_group.csv")
-last = df["Date"].max()
-window = f"{last + pd.Timedelta(days=1):%d.%m} – {last + pd.Timedelta(days=HORIZON):%d.%m.%Y}"
+comparison_v8 = read_csv("outputs_v8/04_comparison.csv")
+comparison_v3 = read_csv("outputs/11_forecast_comparison.csv")
+pairs = df.groupby(KEYS).ngroups
+
+if v8_bundle is not None and comparison_v8 is not None:
+    row = comparison_v8[(comparison_v8["Days"] == 7) & (comparison_v8["Model"] == "V8 ensemble")].iloc[0]
+    score_pill = T(f"7 gün F1 {num(row['F1'], 3)}", f"7-day F1 {num(row['F1'], 3)}")
+else:
+    row = comparison_v3[comparison_v3["Model"] == v3[1]["model"]].iloc[0]
+    score_pill = T(f"3 gün F1 {num(row['F1'], 3)}", f"3-day F1 {num(row['F1'], 3)}")
+
+st.markdown(f"""<div class="head"><h1>📦 StokAI · {T("Stokta Tükenme Riski Tahmin Paneli", "Stockout Risk Prediction Dashboard")}</h1>
+<div><span class="pill">{num(len(df), 0)} {T("kayıt", "records")} · {pairs} {T("çift", "pairs")}</span>
+<span class="pill">{T("Risk ve talep", "Risk and demand")}</span><span class="pill">{score_pill}</span></div></div>""",
+            unsafe_allow_html=True)
+
+pages = [T("1. Ürün Risk Tahmini", "1. Product Risk"), T("2. Model Karşılaştırması", "2. Model Comparison"),
+         T("3. Veri Seti ve Sızıntı", "3. Data and Leakage"), T("4. Sistem Genel Bakış", "4. System Overview"),
+         T("Toplu risk listesi", "Full risk list"), T("Tahmin hataları", "Prediction errors")]
+page = pages.index(st.radio("page", pages, horizontal=True, label_visibility="collapsed", key=f"page_{english}"))
+
+if v8_bundle is None and page in (0, 4, 5):
+    st.info(T("Şu an yalnızca 3 günlük model yüklü. 1, 7, 15 gün ve talep tahmini, V8 defterinin sonuçları yüklenince görünür.",
+              "Only the 3-day model is loaded. 1, 7, 15 days and demand forecasts appear after the V8 notebook results are uploaded."))
+if v8_error:
+    st.warning(T(f"V8 modeli yüklenemedi: {v8_error}", f"V8 model could not be loaded: {v8_error}"))
+
+horizons = ALL_HORIZONS if v8_bundle is not None else [3]
 
 
-def risk_level(p):
-    if p >= HIGH_RISK:
-        return T("YÜKSEK RİSK", "HIGH RISK"), "#ef4444", "🔴"
-    if p >= MEDIUM_RISK:
-        return T("ORTA RİSK", "MEDIUM RISK"), "#f59e0b", "🟠"
-    return T("DÜŞÜK RİSK", "LOW RISK"), "#10b981", "🟢"
+def model_picker():
+    if v8_bundle is None:
+        return "V8"
+    names = ["V8"] + list(v8_bundle["risk"][7]["models"])
+    return st.radio(T("Risk modeli", "Risk model"), names, horizontal=True, key="model",
+                    format_func=lambda n: T("V8 birleşik", "V8 ensemble") if n == "V8" else n)
 
 
-st.markdown(f"""
-<div class="top-header">
-  <div class="brand-wrap">
-    <div class="brand-icon">📦</div>
-    <div>
-      <p class="brand-title">{T("Stokta Tükenme Riski Tahmin Paneli", "Stockout Risk Prediction Dashboard")}</p>
-      <p class="brand-sub">{T("XGBoost ile 3 gün öncesinden stokta tükenme tahmini", "Forecasting stockouts 3 days ahead with XGBoost")}</p>
-    </div>
-  </div>
-  <div class="badge-row">
-    <span class="pill">● {T("Veri Seti: <strong>100 Bin Satır</strong>", "Dataset: <strong>100K Rows</strong>")}</span>
-    <span class="pill pill-blue">● {T("En İyi Model ", "Best Model ")}: <strong>XGBoost F1 0.9859</strong></span>
-    <span class="pill pill-green">● ROC-AUC : <strong>1.0000</strong></span>
-  </div>
-</div>
-""", unsafe_allow_html=True)
+def day_picker():
+    last, first = df["Date"].max().date(), df["Date"].min().date() + pd.Timedelta(days=28)
+    day = st.date_input(T("Gün sonu", "Closing date"), value=last, min_value=first, max_value=last,
+                        format="DD.MM.YYYY", key="day")
+    if pd.Timestamp(day) < TEST_START:
+        st.caption(T("Bu tarih model eğitim/ayar döneminde.", "This date is in the training/tuning period."))
+    return pd.Timestamp(day)
 
-tab1, tab2, tab3, tab4 = st.tabs([
-    T("1. Ürün Risk Tahmini", "1. Product Risk"),
-    T("2. Model Karşılaştırması", "2. Model Comparison"),
-    T("3. Veri Seti ve Sızıntı", "3. Data and Leakage"),
-    T("4. Sistem Genel Bakış", "4. System Overview"),
-])
 
-# ===================== SEKME 1 =====================
-with tab1:
-    left, right = st.columns([3, 8], gap="large")
-    with left:
-        store = st.selectbox(T("Mağaza", "Store"), sorted(latest["Store_ID"].unique()), key="store")
-        search = st.text_input(T("Ürün ara", "Search product"), key="search",
-                               placeholder=T("Ürün adı...", "Product name..."))
-        items = latest[latest["Store_ID"] == store]
-        items = items[items["Product_Name"].str.contains(search, case=False, regex=False)]
-        if items.empty:
-            st.info(T("Eşleşen ürün bulunamadı.", "No matching product."))
-        items = items.sort_values("Product_Name", key=lambda s: s.str.lower())
-        ids = list(items["Product_ID"])
-        if ids and st.session_state.get("pid") not in ids:
-            st.session_state["pid"] = ids[0]
-        with st.container(height=620):
-            for i in items.index:
-                item = items.loc[i]
-                st.button(
-                    f"{risk_level(risks[i])[2]} {item['Product_Name']}  ·  %{risks[i] * 100:.0f}",
-                    key=f"item_{store}_{item['Product_ID']}",
-                    use_container_width=True,
-                    type="primary" if st.session_state.get("pid") == item["Product_ID"] else "secondary",
-                    on_click=st.session_state.__setitem__,
-                    args=("pid", item["Product_ID"]),
-                )
+def horizon_picker():
+    default = horizons.index(7) if 7 in horizons else 0
+    return st.radio(T("Tahmin süresi (gün)", "Forecast period (days)"), horizons, index=default,
+                    horizontal=True, key="horizon")
 
-    with right:
-        chosen = items[items["Product_ID"] == st.session_state.get("pid")]
-        if len(chosen):
-            i = chosen.index[0]
-            item = chosen.iloc[0]
-            key = f"{store}_{item['Product_ID']}"
-            base = latest_X.loc[i]
-            has_expiry = not pd.isna(item["Days_To_Expiry"])
-            card = st.container(border=True)
-            controls, chart = st.columns([4, 6], gap="medium")
-
-            with controls:
-                with st.container(border=True):
-                    st.markdown(T("**Envanter Ayarları**", "**Inventory Settings**"))
-                    st.caption(T("Başlangıç değerleri verinizden gelir. Değiştirerek senaryo deneyebilirsiniz.",
-                                 "Starting values come from your data. Change them to try a scenario."))
-                    stock0 = int(item["Closing_Inventory_Units"])
-                    sales0 = round(float(base["demand_mean_7"]), 1)
-                    incoming0 = int(base["incoming_units"])
-                    stock = st.slider(T("Gün sonu stok (adet)", "End-of-day stock (units)"), 0, max(250, stock0), stock0, key=f"stock_{key}")
-                    sales = st.slider(T("Son 7 gün ort. günlük talep", "Avg daily demand, last 7 days"), 0.0, max(60.0, sales0), sales0, 0.1, key=f"sales_{key}")
-                    incoming = st.slider(T("3 gün içinde gelecek sipariş", "Orders arriving within 3 days"), 0, max(200, incoming0), incoming0, key=f"in_{key}")
-                    expiry = None
-                    if has_expiry:
-                        expiry0 = int(item["Days_To_Expiry"])
-                        expiry = st.slider(T("Son kullanma süresine kalan (gün)", "Days to expiry"), 0, max(365, expiry0), expiry0, key=f"exp_{key}")
-                    promo = st.toggle(T("Bugün kampanya var", "Promotion active today"), value=bool(item["Promotion_Active"]), key=f"promo_{key}")
-
-            # senaryoyu ürünün geçmişine uygulayıp özellikleri yeniden hesapla
-            history = df[(df["Store_ID"] == store) & (df["Product_ID"] == item["Product_ID"])].copy()
-            if abs(sales - sales0) > 0.05:
-                recent = history.index[-28:]
-                demand = history["Effective_Demand_Units"].astype(float)
-                if sales0 > 0:
-                    demand.loc[recent] *= sales / sales0
-                else:
-                    demand.loc[recent] = sales
-                history["Effective_Demand_Units"] = demand
-            history.loc[i, "Closing_Inventory_Units"] = stock
-            history.loc[i, "Promotion_Active"] = int(promo)
-            if has_expiry:
-                history.loc[i, "Days_To_Expiry"] = expiry
-            row = make_features(history).loc[[i]]
-            row["incoming_units"] = incoming
-            row["days_of_cover_with_orders"] = (stock + incoming) / max(float(row["demand_mean_7"].iloc[0]), 0.1)
-            p = float(model.predict_proba(row[info["features"]])[0, 1])
-
-            level, color, _ = risk_level(p)
-            days_left = stock / sales if sales > 0 else None
-            lead = int(item["Delivery_Lead_Time_Days"])
-            order = max(0, math.ceil(sales * (lead + HORIZON) - stock - incoming))
-
-            with card:
-                st.subheader(str(item["Product_Name"]))
-                st.caption(f"{store} · {item['Category']} · " + T(f"Tahmin dönemi: {window}", f"Forecast period: {window}"))
-                gauge, detail = st.columns([2, 7])
-                with gauge:
-                    svg = gauge_svg(int(round(p * 100)), color, level)
-                    svg = svg.replace("TÜKENME RİSKİ", T("3 GÜNDE RİSK", "3-DAY RISK"))
-                    svg = svg.replace("#fee2e2" if p >= 0.70 else ("#fef3c7" if p >= 0.35 else "#dcfce7"),
-                                      {"#ef4444": "#fee2e2", "#f59e0b": "#fef3c7", "#10b981": "#dcfce7"}[color])
-                    st.markdown(svg, unsafe_allow_html=True)
-                with detail:
-                    k = st.columns(3)
-                    k[0].metric(T("Stok kaç gün yeter", "Days of stock"),
-                                "—" if days_left is None else f"{days_left:.1f} {T('gün', 'days')}")
-                    k[1].metric(T("Önerilen sipariş", "Suggested order"), f"{order:,} {T('adet', 'units')}",
-                                help=T("Kural: talep × (tedarik süresi + 3 gün) − stok − gelecek sipariş. Model çıktısı değildir.",
-                                       "Rule: demand × (lead time + 3 days) − stock − incoming orders. Not a model output."))
-                    k[2].metric(T("Son kullanma süresi", "Expiry"),
-                                f"{expiry} {T('gün', 'days')}" if has_expiry else T("Yok", "None"))
-                    message = T(f"Önümüzdeki 3 günde tükenme olasılığı: %{p * 100:.0f}.",
-                                f"Chance of running out in the next 3 days: {p * 100:.0f}%.")
-                    if p >= HIGH_RISK:
-                        st.error(message + T(" Sipariş verin.", " Order now."))
-                    elif p >= MEDIUM_RISK:
-                        st.warning(message + T(" Takip edin.", " Keep an eye on it."))
-                    else:
-                        st.success(message)
-                if item["Is_Perishable"] == 1:
-                    weak = by_group[(by_group["Group"] == "Perishable") & (by_group["Value"] == "yes")].iloc[0]
-                    st.caption(T(f"Dikkat: model bozulabilir ürünlerde zayıf; testte gerçek tükenmelerin yalnızca %{weak['Recall'] * 100:.0f}'ini yakaladı.",
-                                 f"Caution: the model is weak on perishable products; in testing it caught only {weak['Recall'] * 100:.0f}% of real stockouts."))
-
-            with chart:
-                with st.container(border=True):
-                    st.markdown(T("**7 Günlük Tahmini Stok Seviyesi**", "**7-Day Projected Stock Level**"))
-                    st.caption(T("Talep sabit kalır ve yeni teslimat gelmezse. Model çıktısı değil, basit hesaptır.",
-                                 "Assumes constant demand and no new delivery. A simple calculation, not a model output."))
-                    days = [T("Bugün", "Today")] + [T(f"{d}. Gün", f"Day {d}") for d in range(1, 8)]
-                    fig = go.Figure()
-                    fig.add_trace(go.Scatter(x=days, y=[max(0, stock - sales * d) for d in range(8)],
-                                             name=T("Tahmini stok", "Projected stock"), mode="lines+markers", fill="tozeroy"))
-                    fig.add_trace(go.Scatter(x=days, y=[sales * lead] * 8, mode="lines",
-                                             name=T("Yeniden sipariş noktası (talep × tedarik)", "Reorder point (demand × lead time)"),
-                                             line=dict(dash="dash", color="#f59e0b")))
-                    fig.update_layout(height=420, margin=dict(l=10, r=10, t=20, b=10), legend=dict(orientation="h", y=1.1))
-                    st.plotly_chart(fig, use_container_width=True)
 
 FEATURE_BEFORE = pd.DataFrame([
     {"Özellik": "Active_Batch_Count", "Önem": 0.630, "Tür": "Veri Sızıntısı"},
@@ -368,104 +323,289 @@ FEATURE_AFTER = pd.DataFrame([
     {"Özellik": "Days_To_Expiry", "Önem": 0.004},
 ])
 
-# ===================== SEKME 2 =====================
-with tab2:
-    columns = {
-        "Model": "Model", "Precision": T("Kesinlik", "Precision"), "Recall": T("Duyarlılık", "Recall"),
-        "F1": "F1", "PR-AUC": "PR-AUC", "ROC-AUC": "ROC-AUC", "Brier": "Brier",
-        "False_Alarms": T("Yanlış alarm", "False alarms"), "Missed_Stockouts": T("Kaçırılan tükenme", "Missed stockouts"),
-        "Group": T("Grup", "Group"), "Value": T("Değer", "Value"), "Rows": T("Kayıt", "Rows"),
-        "Positive_Rate": T("Tükenme oranı", "Stockout rate"),
-        "Predicted_Range": T("Tahmin aralığı", "Predicted range"), "Mean_Predicted": T("Ort. tahmin", "Mean predicted"),
-        "Actual_Rate": T("Gerçekleşen oran", "Actual rate"), "Test_From": T("Test başlangıcı", "Test from"),
-        "Test_To": T("Test bitişi", "Test to"), "PR-AUC_model": "PR-AUC (model)",
-        "PR-AUC_simple_rule": T("PR-AUC (basit kural)", "PR-AUC (simple rule)"),
-    }
 
-    def table(frame):
-        st.dataframe(frame.rename(columns=columns), use_container_width=True, hide_index=True)
+# ===================== 1. ÜRÜN RİSK TAHMİNİ =====================
+if page == 0:
+    model_name = model_picker()
+    left, right = st.columns([3, 8], gap="large")
 
-    with st.container(border=True):
-        st.subheader(T("3 Günlük Tükenme Tahmini: Model Karşılaştırması", "3-Day Stockout Forecast: Model Comparison"))
-        st.caption(T(f"Test dönemi: {info['test_from']} sonrası (model bu günleri eğitimde görmedi).",
-                     f"Test period: from {info['test_from']} (days not used in training)."))
-        table(comparison)
-        metric, score = T("Metrik", "Metric"), T("Skor", "Score")
-        melted = comparison.melt(id_vars="Model", value_vars=["Precision", "Recall", "F1", "PR-AUC"], var_name=metric, value_name=score)
-        fig = px.bar(melted, x="Model", y=score, color=metric, barmode="group",
-                     color_discrete_sequence=["#0284c7", "#f59e0b", "#10b981", "#6366f1"])
-        fig.update_layout(height=340)
-        st.plotly_chart(fig, use_container_width=True)
-
-    with st.container(border=True):
-        st.subheader(T("Olasılık Kontrolü", "Probability Check"))
-        st.caption(T("Model %X dediğinde gerçekten yaklaşık %X oranında tükeniyor mu?",
-                     "When the model says X%, do about X% really run out?"))
-        table(pd.read_csv("outputs/13_calibration.csv"))
-
-    with st.container(border=True):
-        st.subheader(T("Farklı Dönemlerde Test", "Testing Over Different Periods"))
-        table(pd.read_csv("outputs/14_forecast_over_time.csv"))
-
-    with st.container(border=True):
-        st.subheader(T("Gruplara Göre Sonuçlar", "Results by Group"))
-        table(by_group)
-
-# ===================== SEKME 3 =====================
-with tab3:
-    st.warning(T(
-        "**İlk deneme neden ~%99 çıktı?** Aynı gün modelinde tükenme işareti, o günün talebinin açılış stokunu "
-        "aşmasıyla birebir aynıydı ve model iki değeri de görüyordu. Yeni model yalnızca gün sonunda bilinen "
-        "bilgilerle sonraki 3 günü tahmin ediyor; bu yüzden skorlar daha düşük ama anlamlı.",
-        "**Why did the first attempt score ~99%?** In the same-day model, the stockout flag was exactly "
-        "'today's demand is higher than opening stock', and the model saw both values. The new model forecasts "
-        "the next 3 days using only what is known at the end of the day, so its scores are lower but meaningful.",
-    ))
-    labels = {"Özellik": T("Özellik", "Feature"), "Önem": T("Önem", "Importance"), "Tür": T("Tür", "Type")}
-    kinds = {"Veri Sızıntısı": T("Veri Sızıntısı", "Data Leakage"), "Geçerli": T("Geçerli", "Valid")}
-    st.markdown(T("#### İlk deneme (aynı gün modeli)", "#### First attempt (same-day model)"))
-    c1, c2 = st.columns(2)
-    with c1:
+    with left:
         with st.container(border=True):
-            st.subheader(T("Sütun Temizliği Öncesi", "Before Column Cleanup"))
-            before = FEATURE_BEFORE.assign(Tür=FEATURE_BEFORE["Tür"].map(kinds))
-            fb = px.bar(before.sort_values("Önem"), x="Önem", y="Özellik", orientation="h", color="Tür", labels=labels,
-                        color_discrete_map={kinds["Veri Sızıntısı"]: "#ef4444", kinds["Geçerli"]: "#64748b"})
-            fb.update_layout(height=320)
-            st.plotly_chart(fb, use_container_width=True)
-    with c2:
-        with st.container(border=True):
-            st.subheader(T("Sütun Temizliği Sonrası", "After Column Cleanup"))
-            fa = px.bar(FEATURE_AFTER.sort_values("Önem"), x="Önem", y="Özellik", orientation="h", labels=labels,
-                        color_discrete_sequence=["#10b981"])
-            fa.update_layout(height=320)
-            st.plotly_chart(fa, use_container_width=True)
-    for title, path in [
-        (T("İlk denemenin sonuçları (aynı gün bilgisi içerir)", "First attempt results (include same-day information)"),
-         "outputs/07_clean_model_comparison.csv"),
-        (T("İlk satış tahmini denemesi (aynı gün bilgisi içerir)", "First sales prediction attempt (includes same-day information)"),
-         "outputs/09_regression_comparison.csv"),
-    ]:
-        if os.path.exists(path):
+            st.markdown(T("**ÜRÜN SEÇİCİ**", "**PRODUCT PICKER**"))
+            search = st.text_input(T("Ürün ara", "Search"), placeholder=T("Ürün adı ara…", "Search product name…"),
+                                   label_visibility="collapsed", key="search")
+            everything = T("Tümü", "All")
+            store = st.selectbox(T("Mağaza", "Store"), [everything] + sorted(df["Store_ID"].unique()), key=f"store_{english}")
+            category = st.selectbox(T("Kategori", "Category"), [everything] + sorted(df["Category"].unique()), key=f"cat_{english}")
+            day = day_picker()
+            horizon = horizon_picker()
+            index, results = predict_date(day, model_name)
+            latest = df.loc[index]
+            risk, threshold, _ = results[horizon]
+            risk = pd.Series(risk, index=index)
+
+            items = latest
+            if store != everything:
+                items = items[items["Store_ID"] == store]
+            if category != everything:
+                items = items[items["Category"] == category]
+            items = items[items["Product_Name"].str.contains(search, case=False, regex=False)]
+            items = items.sort_values(["Product_Name", "Store_ID"], key=lambda s: s.str.lower())
+            st.caption(f"{items['Product_ID'].nunique()} {T('ürün', 'products')} • {len(items)} {T('mağaza kaydı', 'store records')}")
+
+            keys = [f"{a}|{b}" for a, b in zip(items["Store_ID"], items["Product_ID"])]
+            if keys and st.session_state.get("selected") not in keys:
+                st.session_state["selected"] = keys[0]
+            with st.container(height=560):
+                for key, (i, item) in zip(keys, items.iterrows()):
+                    active = st.session_state.get("selected") == key
+                    st.button(
+                        f"{'▶ ' if active else ''}{item['Product_Name']} · {item['Store_ID'][-2:]}  \n"
+                        f"{level(risk[i], threshold)[0]} · {int(item['Closing_Inventory_Units'])} {T('adet', 'units')}",
+                        key=f"b_{key}", use_container_width=True, type="primary" if active else "secondary",
+                        on_click=st.session_state.__setitem__, args=("selected", key))
+            if not keys:
+                st.info(T("Eşleşen ürün yok.", "No matching product."))
+
+    with right:
+        if keys:
+            i = items.index[keys.index(st.session_state["selected"])]
+            item = df.loc[i]
+            sid, pid = item["Store_ID"], item["Product_ID"]
+            frames = all_features(v8_bundle is not None)
+            rate0 = float(df.loc[(df["Store_ID"] == sid) & (df["Product_ID"] == pid) & (df["Date"] <= day), "Effective_Demand_Units"].tail(7).mean())
+            incoming_col = "incoming_units" if v8_bundle is None else f"incoming_{horizon}"
+            has_expiry = not pd.isna(item["Days_To_Expiry"])
+            saved = {
+                "stock": int(item["Closing_Inventory_Units"]), "rate": round(rate0, 2),
+                "lead": int(item["Delivery_Lead_Time_Days"]),
+                "rop": int(round(rate0 * item["Delivery_Lead_Time_Days"])),
+                "expiry": int(item["Days_To_Expiry"]) if has_expiry else 0, "promo": False, "uplift": 35,
+            }
+            prefix = f"{sid}_{pid}_{day:%Y%m%d}_"
+            val = {k: st.session_state.get(prefix + k, v) for k, v in saved.items()}
+            rate = val["rate"] * (1 + val["uplift"] / 100 if val["promo"] else 1)
+            changed = (val["stock"] != saved["stock"] or abs(rate - saved["rate"]) > 0.005
+                       or (has_expiry and val["expiry"] != saved["expiry"]))
+
+            # senaryo: ürünün geçmişini değiştirip özellikleri yeniden hesapla
+            if changed:
+                history = df[df["Product_ID"] == pid].copy()
+                own = history[(history["Store_ID"] == sid) & (history["Date"] <= day)].index
+                if abs(rate - saved["rate"]) > 0.005:
+                    for col in ["Effective_Demand_Units", "Actual_Sales_Units"]:
+                        series = history[col].astype(float)
+                        if saved["rate"] > 0:
+                            series.loc[own[-28:]] *= rate / saved["rate"]
+                        else:
+                            series.loc[own[-28:]] = rate
+                        history[col] = series
+                history.loc[i, "Closing_Inventory_Units"] = val["stock"]
+                if has_expiry:
+                    history.loc[i, "Days_To_Expiry"] = val["expiry"]
+                if val["promo"]:
+                    history.loc[i, "Promotion_Active"] = 1
+                if v8_bundle is None:
+                    row_frames = (make_features(history).loc[[i]], None)
+                else:
+                    b, w = v8_features(history)
+                    b, w = b.loc[[i]].copy(), w.loc[[i]].copy()
+                    for col in ["Store_ID_code", "Product_ID_code", "Category_code"]:
+                        w[col] = frames[1].loc[i, col]
+                    row_frames = (b, w)
+            else:
+                row_frames = (frames[0].loc[[i]], None if frames[1] is None else frames[1].loc[[i]])
+            scenario = predict(row_frames, model_name)
+
+            table = []
+            for h in horizons:
+                p, th, demand = scenario[h][0][0], scenario[h][1], scenario[h][2]
+                table.append({
+                    T("Süre", "Period"): f"{h} {T('gün', 'day')}", T("ML riski", "ML risk"): pct(p),
+                    T("Durum", "Status"): level(p, th)[0],
+                    T("Talep (adet)", "Demand (units)"): "—" if demand is None else num(demand[0]),
+                    T("Teslimatsız açık¹", "Shortage if no delivery¹"): num(max(0, rate * h - val["stock"])),
+                })
+            p, threshold = scenario[horizon][0][0], scenario[horizon][1]
+            status, color = level(p, threshold)
+            incoming = float(row_frames[0].loc[i, incoming_col])
+            cover = val["stock"] / rate if rate > 0 else None
+            demand_h = scenario[horizon][2]
+
+            with st.container(border=True):
+                a, b = st.columns([2, 8])
+                a.markdown(ring(p, color), unsafe_allow_html=True)
+                with b:
+                    st.markdown(f"{item['Category']} · {sid} · {day:%d.%m.%Y}")
+                    st.subheader(item["Product_Name"])
+                    alarm = T("Uyarı", "Alert") if p >= threshold else T("Uyarı yok", "No alert")
+                    st.markdown(T(f"{horizon} günlük risk · {status} · {alarm}", f"{horizon}-day risk · {status} · {alarm}"))
+                st.caption(T(f"Alarm eşiği {pct(threshold, 1)}. Yüzde bir model tahminidir, kesinlik değildir.",
+                             f"Alert threshold {pct(threshold, 1)}. The percentage is a model estimate, not a certainty."))
+                st.dataframe(pd.DataFrame(table), use_container_width=True, hide_index=True)
+                st.caption(T("¹ Günlük hız × süre − stok, en az sıfır. Model çıktısı değildir.",
+                             "¹ Daily rate × days − stock, at least zero. Not a model output."))
+                short = rate * horizon - val["stock"]
+                if short > 0:
+                    st.warning(T(f"Teslimat olmazsa {horizon} günlük sabit hız hesabında {num(short)} adet açık var.",
+                                 f"Without delivery, a constant rate leaves a {num(short)} unit shortage over {horizon} days."))
+                k = st.columns(3)
+                with k[0].container(border=True):
+                    st.metric(T("Stok yeterliliği", "Stock cover"), "—" if cover is None else f"{num(cover, 1)} {T('gün', 'days')}")
+                with k[1].container(border=True):
+                    st.metric(T("Beklenen ikmal (yolda)", "Expected incoming"), f"{num(incoming, 0)} {T('adet', 'units')}")
+                with k[2].container(border=True):
+                    st.metric(T("Son kullanıma kalan", "Days to expiry"), f"{val['expiry']} {T('gün', 'days')}" if has_expiry else T("Yok", "None"))
+                if cover is not None and cover < val["lead"]:
+                    st.warning(T(f"Beklenen satışlar {val['lead']} günlük tedarik süresinde stoğu aşar.",
+                                 f"Expected sales exceed stock within the {val['lead']}-day lead time."))
+
+            controls, chart = st.columns([1, 1], gap="medium")
+            with controls:
+                with st.container(border=True):
+                    st.markdown(T("**Canlı envanter ayarları**", "**Live inventory settings**"))
+                    st.caption(T("Tedarik süresi ve sipariş noktası yalnız planlama içindir.",
+                                 "Lead time and reorder point are for planning only."))
+
+                    def slider(label, name, low, high, step):
+                        st.slider(label, low, max(high, saved[name]), saved[name], step, key=prefix + name)
+
+                    slider(T("Mevcut stok (adet)", "Current stock (units)"), "stock", 0, 250, 1)
+                    slider(T("Ortalama günlük satış / talep", "Average daily sales / demand"), "rate", 0.0, 80.0, 0.01)
+                    slider(T("Tedarik süresi (gün)", "Lead time (days)"), "lead", 1, 14, 1)
+                    slider(T("Yeniden sipariş noktası", "Reorder point"), "rop", 0, 300, 1)
+                    if has_expiry:
+                        slider(T("Son kullanıma kalan gün", "Days to expiry"), "expiry", 0, 365, 1)
+                    if st.toggle(T("Ek kampanya artışı", "Extra promotion uplift"), key=prefix + "promo"):
+                        st.slider(T("Varsayılan artış (%)", "Assumed uplift (%)"), 0, 100, 35, key=prefix + "uplift")
+
+                    def reset():
+                        for name in saved:
+                            st.session_state.pop(prefix + name, None)
+
+                    st.button(T("Kayıtlı değerlere dön", "Back to saved values"), on_click=reset, use_container_width=True)
+
+            with chart:
+                with st.container(border=True):
+                    st.markdown(T("**7 günlük tahmini stok seviyesi**", "**7-day projected stock level**"))
+                    st.caption(T("Satış hızına göre, teslimatsız • adet", "At the sales rate, no deliveries • units"))
+                    dates = [day + pd.Timedelta(days=d) for d in range(8)]
+                    fig = go.Figure()
+                    fig.add_trace(go.Scatter(x=dates, y=[max(0, val["stock"] - rate * d) for d in range(8)],
+                                             name=T("Kalan stok", "Remaining stock"), line=dict(color="#0284c7")))
+                    fig.add_trace(go.Scatter(x=dates, y=[val["rop"]] * 8, name=T("Sipariş noktası", "Reorder point"),
+                                             line=dict(color="#f59e0b")))
+                    fig.update_layout(height=320, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h"))
+                    st.plotly_chart(fig, use_container_width=True)
+                    if demand_h is not None:
+                        st.metric(T(f"{horizon} günlük tahmini talep", f"{horizon}-day forecast demand"), f"{num(demand_h[0])} {T('adet', 'units')}")
+                    st.metric(T("Sabit hızla satış ihtiyacı", "Need at a constant rate"), f"{num(rate * horizon)} {T('adet', 'units')}")
+                    st.caption(T("Geçmiş veride anlık simülasyon. Mağazaya bağlanmaz, sipariş göndermez.",
+                                 "A simulation on historical data. Not connected to a store; sends no orders."))
+
+            with st.expander(T("Model ve sipariş hesabı nasıl çalışıyor?", "How do the model and order figures work?")):
+                st.write(T("Risk yüzdesi modelden gelir. Stok yeterliliği, açık ve grafik basit hesaplardır. "
+                           "Beklenen ikmal, geçmiş siparişlerden hesaplanır.",
+                           "The risk percentage comes from the model. Stock cover, shortage and the chart are simple "
+                           "calculations. Expected incoming stock is estimated from past orders."))
+
+# ===================== 2. MODEL KARŞILAŞTIRMASI =====================
+elif page == 1:
+    if comparison_v8 is not None:
+        st.subheader(T("V8: 1, 3, 7 ve 15 günlük test sonuçları", "V8: 1, 3, 7 and 15 day test results"))
+        st.dataframe(comparison_v8, use_container_width=True, hide_index=True)
+        st.plotly_chart(px.bar(comparison_v8, x="Days", y="F1", color="Model", barmode="group"), use_container_width=True)
+        for path in ["outputs_v8/05_confusion_matrices.png", "outputs_v8/07_ap_by_model.png"]:
+            if os.path.exists(path):
+                st.image(path)
+        for title, path in [(T("Toplam talep hatası (MAE)", "Total demand error (MAE)"), "outputs_v8/09_demand_mae.csv"),
+                            (T("Kategorilere göre (7 gün)", "By category (7 days)"), "outputs_v8/08_by_category_7day.csv")]:
+            frame = read_csv(path)
+            if frame is not None:
+                st.subheader(title)
+                st.dataframe(frame, use_container_width=True, hide_index=True)
+    st.subheader(T("3 günlük model karşılaştırması", "3-day model comparison"))
+    st.dataframe(comparison_v3, use_container_width=True, hide_index=True)
+    melted = comparison_v3.melt(id_vars="Model", value_vars=["Precision", "Recall", "F1", "PR-AUC"])
+    st.plotly_chart(px.bar(melted, x="Model", y="value", color="variable", barmode="group"), use_container_width=True)
+    for title, path in [(T("Olasılık kontrolü", "Probability check"), "outputs/13_calibration.csv"),
+                        (T("Farklı dönemlerde test", "Testing over periods"), "outputs/14_forecast_over_time.csv"),
+                        (T("Gruplara göre", "By group"), "outputs/12_forecast_by_group.csv")]:
+        frame = read_csv(path)
+        if frame is not None:
             with st.expander(title):
-                st.dataframe(pd.read_csv(path), use_container_width=True, hide_index=True)
+                st.dataframe(frame, use_container_width=True, hide_index=True)
 
-# ===================== SEKME 4 =====================
-with tab4:
-    with st.container(border=True):
-        st.subheader(T("Uçtan Uca Makine Öğrenmesi Akış Mimarisi", "End-to-End Machine Learning Pipeline"))
-        steps = [
-            (T("1. Veri Kaynağı", "1. Data Source"),
-             T("100.000 satırlık sentetik süpermarket envanter verisi", "Synthetic supermarket inventory data, 100,000 rows")),
-            (T("2. Hedef", "2. Target"),
-             T("Sonraki 3 günde stok tükenecek mi?", "Will the stock run out in the next 3 days?")),
-            (T("3. Özellik Mühendisliği", "3. Feature Engineering"),
-             T("3/7/14/28 günlük talep, stok yeterliliği, yoldaki sipariş", "3/7/14/28-day demand, days of cover, orders on the way")),
-            (T("4. Eğitim ve Test", "4. Training and Testing"),
-             T("Zamana göre ayrım, basit kuralla karşılaştırma", "Time-based split, compared with a simple rule")),
-            (T("5. StokAI Paneli", "5. StokAI Dashboard"),
-             T("Risk göstergesi, senaryo ayarları ve stok grafiği", "Risk gauge, scenario sliders and stock chart")),
-        ]
-        for col, (title, desc) in zip(st.columns(5), steps):
-            col.markdown(f"<div class='mini-kpi' style='min-height:140px;'><strong>{title}</strong><br>"
-                         f"<span style='font-size:12px;color:#475569;'>{desc}</span></div>", unsafe_allow_html=True)
+# ===================== 3. VERİ SETİ VE SIZINTI =====================
+elif page == 2:
+
+    st.warning(T("**İlk deneme neden ~%99 çıktı?** Aynı gün modelinde tükenme işareti, o günün talebinin açılış stokunu "
+                 "aşmasıyla birebir aynıydı. Yeni modeller yalnızca gün sonunda bilinenlerle geleceği tahmin eder.",
+                 "**Why did the first attempt score ~99%?** In the same-day model, the stockout flag was exactly "
+                 "'demand is higher than opening stock'. The new models forecast using only what is known at day end."))
+    a, b = st.columns(2)
+    for col, frame, title in [(a, FEATURE_BEFORE, T("Sütun temizliği öncesi", "Before column cleanup")),
+                              (b, FEATURE_AFTER, T("Sütun temizliği sonrası", "After column cleanup"))]:
+        with col.container(border=True):
+            st.subheader(title)
+            st.plotly_chart(px.bar(frame.sort_values("Önem"), x="Önem", y="Özellik", orientation="h"), use_container_width=True)
+    frame = read_csv("outputs/07_clean_model_comparison.csv")
+    if frame is not None:
+        with st.expander(T("İlk denemenin sonuçları (aynı gün bilgisi içerir)", "First attempt results (include same-day information)")):
+            st.dataframe(frame, use_container_width=True, hide_index=True)
+
+# ===================== 4. SİSTEM GENEL BAKIŞ =====================
+elif page == 3:
+    steps = [
+        (T("1. Veri", "1. Data"), T("Sentetik süpermarket envanteri, tarih ve kategori temizliği", "Synthetic supermarket inventory; dates and categories cleaned")),
+        (T("2. Hedef", "2. Target"), T("Sonraki günlerde en az bir stok açığı", "At least one stockout in the coming days")),
+        (T("3. Özellikler", "3. Features"), T("Satış geçmişi, stok, sipariş ve teslimat", "Sales history, stock, orders and receipts")),
+        (T("4. Eğitim", "4. Training"), T("Zamana göre eğitim, doğrulama ve test", "Chronological train, validation and test")),
+        (T("5. Panel", "5. Dashboard"), T("Risk, senaryo, toplu liste ve hata inceleme", "Risk, scenarios, full list and error review")),
+    ]
+    for col, (title, text) in zip(st.columns(5), steps):
+        with col.container(border=True):
+            st.markdown(f"**{title}**")
+            st.caption(text)
+
+# ===================== TOPLU RİSK LİSTESİ =====================
+elif page == 4:
+    model_name = model_picker()
+    a, b = st.columns(2)
+    with a:
+        day = day_picker()
+    with b:
+        horizon = horizon_picker()
+    index, results = predict_date(day, model_name)
+    risk, threshold, demand = results[horizon]
+    listing = df.loc[index, ["Store_ID", "Product_Name", "Category", "Closing_Inventory_Units"]].copy()
+    listing["Risk (%)"] = (risk * 100).round(2)
+    listing[T("Durum", "Status")] = [level(p, threshold)[0] for p in risk]
+    if demand is not None:
+        listing[T("Tahmini talep", "Forecast demand")] = demand.round(1)
+    listing = listing.sort_values("Risk (%)", ascending=False)
+    st.dataframe(listing, use_container_width=True, hide_index=True, height=600)
+    st.download_button(T("CSV indir", "Download CSV"), listing.to_csv(index=False).encode("utf-8-sig"),
+                       f"risk_{day:%Y%m%d}_{horizon}.csv", "text/csv")
+
+# ===================== TAHMİN HATALARI =====================
+else:
+    model_name = model_picker()
+    horizon = horizon_picker()
+    last_possible = (df["Date"].max() - pd.Timedelta(days=horizon)).date()
+    day = pd.Timestamp(st.date_input(T("Gün sonu", "Closing date"), value=last_possible, min_value=TEST_START.date(),
+                                     max_value=last_possible, format="DD.MM.YYYY", key=f"error_day_{horizon}"))
+    index, results = predict_date(day, model_name)
+    risk, threshold, _ = results[horizon]
+    actual = actual_outcomes()[horizon].loc[index].to_numpy() == 1
+    alert = risk >= threshold
+    k = st.columns(3)
+    k[0].metric(T("Doğru uyarı", "Correct alerts"), int((alert & actual).sum()))
+    k[1].metric(T("Yanlış uyarı", "False alerts"), int((alert & ~actual).sum()))
+    k[2].metric(T("Kaçırılan", "Missed"), int((~alert & actual).sum()))
+    wrong = df.loc[index, ["Store_ID", "Product_Name", "Category", "Closing_Inventory_Units"]].copy()
+    wrong["Risk (%)"] = (risk * 100).round(2)
+    wrong[T("Hata", "Error")] = np.where(alert & ~actual, T("Yanlış uyarı", "False alert"),
+                                         np.where(~alert & actual, T("Kaçırılan", "Missed"), ""))
+    st.dataframe(wrong[wrong[T("Hata", "Error")] != ""].sort_values("Risk (%)", ascending=False),
+                 use_container_width=True, hide_index=True)
