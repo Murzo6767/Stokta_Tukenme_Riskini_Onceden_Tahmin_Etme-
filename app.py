@@ -7,6 +7,9 @@ import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 import joblib
+from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+from sklearn.metrics import (precision_score, recall_score, f1_score, average_precision_score,
+                             roc_auc_score, brier_score_loss, confusion_matrix)
 
 st.set_page_config(page_title="StokAI · Stokta Tükenme Riski", page_icon="📦",
                    layout="wide", initial_sidebar_state="collapsed")
@@ -22,8 +25,10 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 DATA_PATH = "inventory_management.csv"
-V8_PATH = "outputs_v8/stockout_v8_models.pkl"
-V3_PATH = "models/forecast_model.pkl"
+# V8 dosyaları outputs_v8/ içinde (veya ana klasörde) olabilir
+V8_DIR = "outputs_v8" if os.path.exists("outputs_v8/stockout_v8_models.pkl") else "."
+V8_PATH = f"{V8_DIR}/stockout_v8_models.pkl"
+QUICK = "HistGradientBoosting"
 KEYS = ["Store_ID", "Product_ID"]
 ALL_HORIZONS = [1, 3, 7, 15]
 HORIZON = 3  # mevcut 3 günlük model
@@ -125,26 +130,61 @@ def make_features(df):
     return X
 
 
+@st.cache_resource(show_spinner="1, 3, 7, 15 günlük geçici modeller eğitiliyor (ilk açılışta bir kez)...")
+def train_quick():
+    """V8 dosyası yokken: CSV'den basit modeller eğitir. Eğitim/doğrulama/test tarihleri V8 ile aynı."""
+    df = load_data()
+    base, wide = v8_features(df)
+    g = df.groupby(KEYS)
+    bundle, rows = {"risk": {}, "demand": {}}, []
+    for h in ALL_HORIZONS:
+        def future(col, how):
+            shifted = pd.concat([g[col].shift(-k) for k in range(1, h + 1)], axis=1)
+            return getattr(shifted, how)(axis=1).where(shifted.notna().all(axis=1))
+
+        risk_target = future("Out_Of_Stock_Flag", "max")
+        demand_target = future("Effective_Demand_Units", "sum")
+        end = df["Date"] + pd.Timedelta(days=h)
+        ok = wide["demand_mean_28"].notna() & risk_target.notna()
+        train = ok & (end <= pd.Timestamp("2025-06-09"))
+        valid = ok & (df["Date"] >= pd.Timestamp("2025-06-10")) & (end <= pd.Timestamp("2025-07-24"))
+        test = ok & (df["Date"] >= TEST_START)
+        settings = dict(max_iter=150, learning_rate=0.06, max_leaf_nodes=15, min_samples_leaf=80,
+                        early_stopping=False, random_state=42)
+        model = HistGradientBoostingClassifier(**settings).fit(wide[train], risk_target[train].astype(int))
+        p_valid, p_test = model.predict_proba(wide[valid])[:, 1], model.predict_proba(wide[test])[:, 1]
+        y_valid, y_test = risk_target[valid].astype(int), risk_target[test].astype(int)
+        grid = np.unique(np.quantile(p_valid, np.linspace(0.3, 0.995, 120)))
+        threshold = float(max(grid, key=lambda t: f1_score(y_valid, p_valid >= t, zero_division=0)))
+        pred = p_test >= threshold
+        tn, fp, fn, tp = confusion_matrix(y_test, pred, labels=[0, 1]).ravel()
+        rows.append({"Days": h, "Model": QUICK, "Precision": precision_score(y_test, pred, zero_division=0),
+                     "Recall": recall_score(y_test, pred), "F1": f1_score(y_test, pred),
+                     "AP": average_precision_score(y_test, p_test), "ROC_AUC": roc_auc_score(y_test, p_test),
+                     "Brier": brier_score_loss(y_test, p_test), "TP": tp, "FP": fp, "FN": fn, "TN": tn,
+                     "Threshold": threshold})
+        bundle["risk"][h] = {"models": {QUICK: ("wide", model)}, "weights": np.array([1.0]),
+                             "calibration": (1.0, 0.0), "threshold": threshold}
+        bundle["demand"][h] = HistGradientBoostingRegressor(loss="absolute_error", **settings).fit(
+            wide[train], demand_target[train])
+    return bundle, pd.DataFrame(rows).round(4)
+
+
 @st.cache_resource(show_spinner="Model...")
 def load_models():
+    error = None
     if os.path.exists(V8_PATH):
         try:
-            return joblib.load(V8_PATH), None, None
+            return joblib.load(V8_PATH), read_csv(f"{V8_DIR}/04_comparison.csv"), False, None
         except Exception as e:
             error = str(e)
-    else:
-        error = None
-    with open("outputs/forecast_info.json", encoding="utf-8") as f:
-        info = json.load(f)
-    return None, (joblib.load(V3_PATH), info), error
+    bundle, table = train_quick()
+    return bundle, table, True, error
 
 
 @st.cache_resource(show_spinner="...")
-def all_features(use_v8):
-    df = load_data()
-    if use_v8:
-        return v8_features(df)
-    return make_features(df), None
+def all_features():
+    return v8_features(load_data())
 
 
 sigmoid = lambda z: 1 / (1 + np.exp(-z))
@@ -154,10 +194,6 @@ logit = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 
 def predict(frames, model_name):
     """frames = (base, wide). Dönen: {süre: (risk dizisi, eşik, talep dizisi veya None)}"""
     out = {}
-    if v8_bundle is None:
-        model, info = v3
-        out[3] = (model.predict_proba(frames[0][info["features"]])[:, 1], info["threshold"], None)
-        return out
     sets = {"base": frames[0], "wide": frames[1]}
     previous = None
     for h in ALL_HORIZONS:
@@ -183,9 +219,9 @@ def predict(frames, model_name):
 @st.cache_resource(show_spinner="...", max_entries=12)
 def predict_date(day, model_name):
     df = load_data()
-    base, wide = all_features(v8_bundle is not None)
+    base, wide = all_features()
     index = df.index[df["Date"] == day]
-    return index, predict((base.loc[index], None if wide is None else wide.loc[index]), model_name)
+    return index, predict((base.loc[index], wide.loc[index]), model_name)
 
 
 @st.cache_resource(max_entries=1)
@@ -243,21 +279,19 @@ def ring(p, color):
 # ---------------- yükleme ----------------
 try:
     df = load_data()
-    v8_bundle, v3, v8_error = load_models()
+    v8_bundle, comparison_v8, quick, v8_error = load_models()
 except Exception as e:
     st.error(T(f"Yükleme hatası: {e}", f"Loading error: {e}"))
     st.stop()
 
-comparison_v8 = read_csv("outputs_v8/04_comparison.csv")
 comparison_v3 = read_csv("outputs/11_forecast_comparison.csv")
 pairs = df.groupby(KEYS).ngroups
 
-if v8_bundle is not None and comparison_v8 is not None:
-    row = comparison_v8[(comparison_v8["Days"] == 7) & (comparison_v8["Model"] == "V8 ensemble")].iloc[0]
-    score_pill = T(f"7 gün F1 {num(row['F1'], 3)}", f"7-day F1 {num(row['F1'], 3)}")
-else:
-    row = comparison_v3[comparison_v3["Model"] == v3[1]["model"]].iloc[0]
-    score_pill = T(f"3 gün F1 {num(row['F1'], 3)}", f"3-day F1 {num(row['F1'], 3)}")
+score_pill = T("Risk modeli", "Risk model")
+if comparison_v8 is not None:
+    main = comparison_v8[(comparison_v8["Days"] == 7) & (comparison_v8["Model"] == (QUICK if quick else "V8 ensemble"))].iloc[0]
+    name = T("Geçici model", "Temporary model") if quick else "V8"
+    score_pill = f"{name} · " + T(f"7 gün F1 {num(main['F1'], 3)}", f"7-day F1 {num(main['F1'], 3)}")
 
 st.markdown(f"""<div class="head"><h1>📦 StokAI · {T("Stokta Tükenme Riski Tahmin Paneli", "Stockout Risk Prediction Dashboard")}</h1>
 <div><span class="pill">{num(len(df), 0)} {T("kayıt", "records")} · {pairs} {T("çift", "pairs")}</span>
@@ -269,17 +303,17 @@ pages = [T("1. Ürün Risk Tahmini", "1. Product Risk"), T("2. Model Karşılaş
          T("Toplu risk listesi", "Full risk list"), T("Tahmin hataları", "Prediction errors")]
 page = pages.index(st.radio("page", pages, horizontal=True, label_visibility="collapsed", key=f"page_{english}"))
 
-if v8_bundle is None and page in (0, 4, 5):
-    st.info(T("Şu an yalnızca 3 günlük model yüklü. 1, 7, 15 gün ve talep tahmini, V8 defterinin sonuçları yüklenince görünür.",
-              "Only the 3-day model is loaded. 1, 7, 15 days and demand forecasts appear after the V8 notebook results are uploaded."))
+if quick and page in (0, 1, 4, 5):
+    st.info(T("Geçici modeller (HistGradientBoosting) kullanılıyor. Colab'da eğitilen V8 dosyaları GitHub'a yüklenince otomatik olarak onlar kullanılır.",
+              "Temporary models (HistGradientBoosting) are in use. Once the V8 files trained in Colab are uploaded to GitHub, they are used automatically."))
 if v8_error:
     st.warning(T(f"V8 modeli yüklenemedi: {v8_error}", f"V8 model could not be loaded: {v8_error}"))
 
-horizons = ALL_HORIZONS if v8_bundle is not None else [3]
+horizons = ALL_HORIZONS
 
 
 def model_picker():
-    if v8_bundle is None:
+    if quick:
         return "V8"
     names = ["V8"] + list(v8_bundle["risk"][7]["models"])
     return st.radio(T("Risk modeli", "Risk model"), names, horizontal=True, key="model",
@@ -372,9 +406,9 @@ if page == 0:
             i = items.index[keys.index(st.session_state["selected"])]
             item = df.loc[i]
             sid, pid = item["Store_ID"], item["Product_ID"]
-            frames = all_features(v8_bundle is not None)
+            frames = all_features()
             rate0 = float(df.loc[(df["Store_ID"] == sid) & (df["Product_ID"] == pid) & (df["Date"] <= day), "Effective_Demand_Units"].tail(7).mean())
-            incoming_col = "incoming_units" if v8_bundle is None else f"incoming_{horizon}"
+            incoming_col = f"incoming_{horizon}"
             has_expiry = not pd.isna(item["Days_To_Expiry"])
             saved = {
                 "stock": int(item["Closing_Inventory_Units"]), "rate": round(rate0, 2),
@@ -405,16 +439,13 @@ if page == 0:
                     history.loc[i, "Days_To_Expiry"] = val["expiry"]
                 if val["promo"]:
                     history.loc[i, "Promotion_Active"] = 1
-                if v8_bundle is None:
-                    row_frames = (make_features(history).loc[[i]], None)
-                else:
-                    b, w = v8_features(history)
-                    b, w = b.loc[[i]].copy(), w.loc[[i]].copy()
-                    for col in ["Store_ID_code", "Product_ID_code", "Category_code"]:
-                        w[col] = frames[1].loc[i, col]
-                    row_frames = (b, w)
+                b, w = v8_features(history)
+                b, w = b.loc[[i]].copy(), w.loc[[i]].copy()
+                for col in ["Store_ID_code", "Product_ID_code", "Category_code"]:
+                    w[col] = frames[1].loc[i, col]
+                row_frames = (b, w)
             else:
-                row_frames = (frames[0].loc[[i]], None if frames[1] is None else frames[1].loc[[i]])
+                row_frames = (frames[0].loc[[i]], frames[1].loc[[i]])
             scenario = predict(row_frames, model_name)
 
             table = []
@@ -512,14 +543,19 @@ if page == 0:
 # ===================== 2. MODEL KARŞILAŞTIRMASI =====================
 elif page == 1:
     if comparison_v8 is not None:
-        st.subheader(T("V8: 1, 3, 7 ve 15 günlük test sonuçları", "V8: 1, 3, 7 and 15 day test results"))
+        st.subheader(T("1, 3, 7 ve 15 günlük test sonuçları", "1, 3, 7 and 15 day test results"))
         st.dataframe(comparison_v8, use_container_width=True, hide_index=True)
         st.plotly_chart(px.bar(comparison_v8, x="Days", y="F1", color="Model", barmode="group"), use_container_width=True)
-        for path in ["outputs_v8/05_confusion_matrices.png", "outputs_v8/07_ap_by_model.png"]:
-            if os.path.exists(path):
-                st.image(path)
-        for title, path in [(T("Toplam talep hatası (MAE)", "Total demand error (MAE)"), "outputs_v8/09_demand_mae.csv"),
-                            (T("Kategorilere göre (7 gün)", "By category (7 days)"), "outputs_v8/08_by_category_7day.csv")]:
+        st.subheader(T("Karışıklık matrisleri", "Confusion matrices"))
+        chosen = comparison_v8[comparison_v8["Model"] == (QUICK if quick else "V8 ensemble")]
+        for col, (_, r) in zip(st.columns(len(chosen)), chosen.iterrows()):
+            col.markdown(f"**{int(r['Days'])} {T('gün', 'day')}**")
+            col.dataframe(pd.DataFrame(
+                [[int(r["TN"]), int(r["FP"])], [int(r["FN"]), int(r["TP"])]],
+                index=[T("Gerçek: yok", "Actual: no"), T("Gerçek: var", "Actual: yes")],
+                columns=[T("Uyarı yok", "No alert"), T("Uyarı", "Alert")]), use_container_width=True)
+        for title, path in [] if quick else [(T("Toplam talep hatası (MAE)", "Total demand error (MAE)"), f"{V8_DIR}/09_demand_mae.csv"),
+                            (T("Kategorilere göre (7 gün)", "By category (7 days)"), f"{V8_DIR}/08_by_category_7day.csv")]:
             frame = read_csv(path)
             if frame is not None:
                 st.subheader(title)
