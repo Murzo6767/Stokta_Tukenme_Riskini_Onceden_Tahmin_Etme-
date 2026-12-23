@@ -1,0 +1,5 @@
+Model,Precision,Recall,F1,PR-AUC,ROC-AUC,Brier,False_Alarms,Missed_Stockouts
+Simple rule (days of stock),0.1862,0.4102,0.2561,0.1776,0.6231,,3256,1071
+Logistic Regression,0.2586,0.5077,0.3426,0.2941,0.75,0.0833,2644,894
+Random Forest,0.3098,0.4036,0.3505,0.311,0.7681,0.0826,1633,1083
+XGBoost,0.3143,0.4433,0.3678,0.33,0.7774,0.081,1756,1011
