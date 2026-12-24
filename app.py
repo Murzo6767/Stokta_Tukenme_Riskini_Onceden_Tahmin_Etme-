@@ -7,7 +7,10 @@ import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 import joblib
-from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from xgboost import XGBClassifier, XGBRegressor
 from sklearn.metrics import (precision_score, recall_score, f1_score, average_precision_score,
                              roc_auc_score, brier_score_loss, confusion_matrix)
 
@@ -28,11 +31,11 @@ DATA_PATH = "inventory_management.csv"
 # V8 dosyaları outputs_v8/ içinde (veya ana klasörde) olabilir
 V8_DIR = "outputs_v8" if os.path.exists("outputs_v8/stockout_v8_models.pkl") else "."
 V8_PATH = f"{V8_DIR}/stockout_v8_models.pkl"
-QUICK = "HistGradientBoosting"
+QUICK = "XGBoost"
 KEYS = ["Store_ID", "Product_ID"]
 ALL_HORIZONS = [1, 3, 7, 15]
 HORIZON = 3  # mevcut 3 günlük model
-TEST_START = pd.Timestamp("2025-07-25")
+TEST_START = pd.Timestamp("2025-07-10")  # Final_Report.ipynb test dönemi
 
 
 # ---------------- veri, özellikler, modeller ----------------
@@ -40,6 +43,7 @@ TEST_START = pd.Timestamp("2025-07-25")
 def load_data():
     df = pd.read_csv(DATA_PATH)
     df["Date"] = pd.to_datetime(df["Date"], format="mixed")
+    df["Category_raw"] = df["Category"]  # rapor modeli ham değeri kullanır
     df["Category"] = df["Category"].str.strip().str.title()
     return df.sort_values(KEYS + ["Date"]).reset_index(drop=True)
 
@@ -130,43 +134,72 @@ def make_features(df):
     return X
 
 
-@st.cache_resource(show_spinner="1, 3, 7, 15 günlük geçici modeller eğitiliyor (ilk açılışta bir kez)...")
+def report_features(df):
+    """Final_Report.ipynb ile aynı özellikler (gün sonunda bilinenler)."""
+    g = df.groupby(KEYS, sort=False)
+    excluded = ["Out_Of_Stock_Flag", "Date", "Active_Batch_Count", "Record_ID", "Batch_ID", "Product_Name",
+                "Closing_Inventory_Units", "Actual_Sales_Units", "Units_Wasted",
+                "Waste_Financial_Loss_USD", "Sales_Revenue_USD", "Category_raw"]
+    X = df[[c for c in df.columns if c not in excluded]].copy()
+    X["Category"] = df["Category_raw"]
+    X["sales_lag_1"] = g["Actual_Sales_Units"].shift(1)
+    X["sales_lag_7"] = g["Actual_Sales_Units"].shift(7)
+    X["sales_roll_mean_7"] = g["Actual_Sales_Units"].transform(lambda s: s.shift(1).rolling(7).mean())
+    X["sales_roll_std_7"] = g["Actual_Sales_Units"].transform(lambda s: s.shift(1).rolling(7).std())
+    X["stock_lag_1"] = g["Closing_Inventory_Units"].shift(1)
+    X["stockout_lag_1"] = g["Out_Of_Stock_Flag"].shift(1)
+    X["day_of_week"] = df["Date"].dt.dayofweek
+    X["is_weekend"] = X["day_of_week"].isin([5, 6]).astype(int)
+    X["month"] = df["Date"].dt.month
+    return X
+
+
+def report_pipeline(X, model):
+    categorical = [c for c in X.columns if not pd.api.types.is_numeric_dtype(X[c])]
+    numeric = [c for c in X.columns if c not in categorical]
+    prep = ColumnTransformer([("num", StandardScaler(), numeric),
+                              ("cat", OneHotEncoder(handle_unknown="ignore"), categorical)])
+    return Pipeline([("prep", prep), ("model", model)])
+
+
+@st.cache_resource(show_spinner="XGBoost: 1, 3, 7, 15 günlük modeller eğitiliyor (ilk açılışta bir kez)...")
 def train_quick():
-    """V8 dosyası yokken: CSV'den basit modeller eğitir. Eğitim/doğrulama/test tarihleri V8 ile aynı."""
+    """Rapor defteriyle aynı veri, özellik, ayar ve tarih bölünmesi."""
     df = load_data()
-    base, wide = v8_features(df)
+    X = report_features(df)
     g = df.groupby(KEYS)
+
+    def future(col, h, how):
+        return g[col].transform(lambda s: getattr(s.rolling(h), how)().shift(-h))
+
+    # ürünün ilk 7 günü ve son kullanma tarihi olmayan ürünler eğitimde kullanılmaz
+    usable = X.notna().all(axis=1) & df.notna().all(axis=1) & future("Out_Of_Stock_Flag", 15, "max").notna()
+    order = df.loc[usable, "Date"].sort_values().index
+    cutoff = df.loc[order, "Date"].quantile(0.8)
     bundle, rows = {"risk": {}, "demand": {}}, []
     for h in ALL_HORIZONS:
-        def future(col, how):
-            shifted = pd.concat([g[col].shift(-k) for k in range(1, h + 1)], axis=1)
-            return getattr(shifted, how)(axis=1).where(shifted.notna().all(axis=1))
-
-        risk_target = future("Out_Of_Stock_Flag", "max")
-        demand_target = future("Effective_Demand_Units", "sum")
-        end = df["Date"] + pd.Timedelta(days=h)
-        ok = wide["demand_mean_28"].notna() & risk_target.notna()
-        train = ok & (end <= pd.Timestamp("2025-06-09"))
-        valid = ok & (df["Date"] >= pd.Timestamp("2025-06-10")) & (end <= pd.Timestamp("2025-07-24"))
-        test = ok & (df["Date"] >= TEST_START)
-        settings = dict(max_iter=150, learning_rate=0.06, max_leaf_nodes=15, min_samples_leaf=80,
-                        early_stopping=False, random_state=42)
-        model = HistGradientBoostingClassifier(**settings).fit(wide[train], risk_target[train].astype(int))
-        p_valid, p_test = model.predict_proba(wide[valid])[:, 1], model.predict_proba(wide[test])[:, 1]
-        y_valid, y_test = risk_target[valid].astype(int), risk_target[test].astype(int)
-        grid = np.unique(np.quantile(p_valid, np.linspace(0.3, 0.995, 120)))
-        threshold = float(max(grid, key=lambda t: f1_score(y_valid, p_valid >= t, zero_division=0)))
-        pred = p_test >= threshold
+        risk_target = future("Out_Of_Stock_Flag", h, "max")
+        demand_target = future("Actual_Sales_Units", h, "sum")
+        train = order[df.loc[order, "Date"] + pd.Timedelta(days=h) <= cutoff]
+        test = order[df.loc[order, "Date"] > cutoff]
+        y_train, y_test = risk_target[train].astype(int), risk_target[test].astype(int)
+        model = report_pipeline(X, XGBClassifier(
+            n_estimators=150, max_depth=6, learning_rate=0.05, tree_method="hist",
+            scale_pos_weight=(y_train == 0).sum() / (y_train == 1).sum(),
+            eval_metric="logloss", random_state=42, n_jobs=-1)).fit(X.loc[train], y_train)
+        p_test = model.predict_proba(X.loc[test])[:, 1]
+        pred = p_test >= 0.5
         tn, fp, fn, tp = confusion_matrix(y_test, pred, labels=[0, 1]).ravel()
         rows.append({"Days": h, "Model": QUICK, "Precision": precision_score(y_test, pred, zero_division=0),
                      "Recall": recall_score(y_test, pred), "F1": f1_score(y_test, pred),
                      "AP": average_precision_score(y_test, p_test), "ROC_AUC": roc_auc_score(y_test, p_test),
                      "Brier": brier_score_loss(y_test, p_test), "TP": tp, "FP": fp, "FN": fn, "TN": tn,
-                     "Threshold": threshold})
-        bundle["risk"][h] = {"models": {QUICK: ("wide", model)}, "weights": np.array([1.0]),
-                             "calibration": (1.0, 0.0), "threshold": threshold}
-        bundle["demand"][h] = HistGradientBoostingRegressor(loss="absolute_error", **settings).fit(
-            wide[train], demand_target[train])
+                     "Threshold": 0.5})
+        bundle["risk"][h] = {"models": {QUICK: ("report", model)}, "weights": np.array([1.0]),
+                             "calibration": (1.0, 0.0), "threshold": 0.5}
+        bundle["demand"][h] = report_pipeline(X, XGBRegressor(
+            n_estimators=200, learning_rate=0.05, max_depth=6, subsample=0.8, colsample_bytree=0.8,
+            tree_method="hist", random_state=42, n_jobs=-1)).fit(X.loc[train], demand_target[train])
     return bundle, pd.DataFrame(rows).round(4)
 
 
@@ -184,7 +217,7 @@ def load_models():
 
 @st.cache_resource(show_spinner="...")
 def all_features():
-    return v8_features(load_data())
+    return (*v8_features(load_data()), report_features(load_data()))
 
 
 sigmoid = lambda z: 1 / (1 + np.exp(-z))
@@ -192,9 +225,9 @@ logit = lambda p: np.log(np.clip(p, 1e-6, 1 - 1e-6) / (1 - np.clip(p, 1e-6, 1 - 
 
 
 def predict(frames, model_name):
-    """frames = (base, wide). Dönen: {süre: (risk dizisi, eşik, talep dizisi veya None)}"""
+    """frames = (base, wide, report). Dönen: {süre: (risk dizisi, eşik, talep dizisi veya None)}"""
     out = {}
-    sets = {"base": frames[0], "wide": frames[1]}
+    sets = {"base": frames[0], "wide": frames[1], "report": frames[2]}
     previous = None
     for h in ALL_HORIZONS:
         part = v8_bundle["risk"][h]
@@ -211,7 +244,7 @@ def predict(frames, model_name):
             saved = comparison_v8
             match = saved[(saved["Days"] == h) & (saved["Model"] == model_name)] if saved is not None else []
             threshold = float(match["Threshold"].iloc[0]) if len(match) else 0.25
-        demand = np.clip(v8_bundle["demand"][h].predict(frames[1]), 0, None)
+        demand = np.clip(v8_bundle["demand"][h].predict(frames[2] if quick else frames[1]), 0, None)
         out[h] = (risk, threshold, demand)
     return out
 
@@ -219,9 +252,8 @@ def predict(frames, model_name):
 @st.cache_resource(show_spinner="...", max_entries=12)
 def predict_date(day, model_name):
     df = load_data()
-    base, wide = all_features()
     index = df.index[df["Date"] == day]
-    return index, predict((base.loc[index], wide.loc[index]), model_name)
+    return index, predict(tuple(f.loc[index] for f in all_features()), model_name)
 
 
 @st.cache_resource(max_entries=1)
@@ -259,9 +291,9 @@ def pct(p, digits=2):
 
 
 def level(p, threshold):
-    if p >= max(0.40, threshold):
+    if p >= 0.70:
         return T("Yüksek", "High"), "#c9404d"
-    if p >= threshold:
+    if p >= 0.30:
         return T("Orta", "Medium"), "#d97706"
     return T("Düşük", "Low"), "#15803d"
 
@@ -284,13 +316,12 @@ except Exception as e:
     st.error(T(f"Yükleme hatası: {e}", f"Loading error: {e}"))
     st.stop()
 
-comparison_v3 = read_csv("outputs/11_forecast_comparison.csv")
 pairs = df.groupby(KEYS).ngroups
 
 score_pill = T("Risk modeli", "Risk model")
 if comparison_v8 is not None:
     main = comparison_v8[(comparison_v8["Days"] == 7) & (comparison_v8["Model"] == (QUICK if quick else "V8 ensemble"))].iloc[0]
-    name = T("Geçici model", "Temporary model") if quick else "V8"
+    name = "XGBoost" if quick else "V8"
     score_pill = f"{name} · " + T(f"7 gün F1 {num(main['F1'], 3)}", f"7-day F1 {num(main['F1'], 3)}")
 
 st.markdown(f"""<div class="head"><h1>📦 StokAI · {T("Stokta Tükenme Riski Tahmin Paneli", "Stockout Risk Prediction Dashboard")}</h1>
@@ -304,8 +335,8 @@ pages = [T("1. Ürün Risk Tahmini", "1. Product Risk"), T("2. Model Karşılaş
 page = pages.index(st.radio("page", pages, horizontal=True, label_visibility="collapsed", key=f"page_{english}"))
 
 if quick and page in (0, 1, 4, 5):
-    st.info(T("Geçici modeller (HistGradientBoosting) kullanılıyor. Colab'da eğitilen V8 dosyaları GitHub'a yüklenince otomatik olarak onlar kullanılır.",
-              "Temporary models (HistGradientBoosting) are in use. Once the V8 files trained in Colab are uploaded to GitHub, they are used automatically."))
+    st.caption(T("Model: XGBoost, Final_Report.ipynb ile aynı özellikler, ayarlar ve tarih bölünmesi.",
+                 "Model: XGBoost, with the same features, settings and date split as Final_Report.ipynb."))
 if v8_error:
     st.warning(T(f"V8 modeli yüklenemedi: {v8_error}", f"V8 model could not be loaded: {v8_error}"))
 
@@ -435,6 +466,8 @@ if page == 0:
                             series.loc[own[-28:]] = rate
                         history[col] = series
                 history.loc[i, "Closing_Inventory_Units"] = val["stock"]
+                # rapor modeli açılış stokunu kullanır: aynı fark ona da uygulanır
+                history.loc[i, "Opening_Inventory_Units"] = max(0, item["Opening_Inventory_Units"] + val["stock"] - saved["stock"])
                 if has_expiry:
                     history.loc[i, "Days_To_Expiry"] = val["expiry"]
                 if val["promo"]:
@@ -443,9 +476,9 @@ if page == 0:
                 b, w = b.loc[[i]].copy(), w.loc[[i]].copy()
                 for col in ["Store_ID_code", "Product_ID_code", "Category_code"]:
                     w[col] = frames[1].loc[i, col]
-                row_frames = (b, w)
+                row_frames = (b, w, report_features(history).loc[[i]])
             else:
-                row_frames = (frames[0].loc[[i]], frames[1].loc[[i]])
+                row_frames = tuple(f.loc[[i]] for f in frames)
             scenario = predict(row_frames, model_name)
 
             table = []
@@ -542,6 +575,16 @@ if page == 0:
 
 # ===================== 2. MODEL KARŞILAŞTIRMASI =====================
 elif page == 1:
+    report = [(T("7 gün: sınıflandırma", "7 days: classification"), "results/classification_7d.csv"),
+              (T("7 gün: talep tahmini", "7 days: demand forecasting"), "results/regression_7d.csv")]
+    for title, path in report:
+        frame = read_csv(path)
+        if frame is not None:
+            st.subheader(title)
+            st.dataframe(frame, use_container_width=True, hide_index=True)
+    for path in ["results/roc_and_confusion.png", "results/demand_scatter.png"]:
+        if os.path.exists(path):
+            st.image(path)
     if comparison_v8 is not None:
         st.subheader(T("1, 3, 7 ve 15 günlük test sonuçları", "1, 3, 7 and 15 day test results"))
         st.dataframe(comparison_v8, use_container_width=True, hide_index=True)
@@ -560,17 +603,6 @@ elif page == 1:
             if frame is not None:
                 st.subheader(title)
                 st.dataframe(frame, use_container_width=True, hide_index=True)
-    st.subheader(T("3 günlük model karşılaştırması", "3-day model comparison"))
-    st.dataframe(comparison_v3, use_container_width=True, hide_index=True)
-    melted = comparison_v3.melt(id_vars="Model", value_vars=["Precision", "Recall", "F1", "PR-AUC"])
-    st.plotly_chart(px.bar(melted, x="Model", y="value", color="variable", barmode="group"), use_container_width=True)
-    for title, path in [(T("Olasılık kontrolü", "Probability check"), "outputs/13_calibration.csv"),
-                        (T("Farklı dönemlerde test", "Testing over periods"), "outputs/14_forecast_over_time.csv"),
-                        (T("Gruplara göre", "By group"), "outputs/12_forecast_by_group.csv")]:
-        frame = read_csv(path)
-        if frame is not None:
-            with st.expander(title):
-                st.dataframe(frame, use_container_width=True, hide_index=True)
 
 # ===================== 3. VERİ SETİ VE SIZINTI =====================
 elif page == 2:
@@ -581,7 +613,7 @@ elif page == 2:
                  "'demand is higher than opening stock'. The new models forecast using only what is known at day end."))
     a, b = st.columns(2)
     for col, frame, title in [(a, FEATURE_BEFORE, T("Sütun temizliği öncesi", "Before column cleanup")),
-                              (b, FEATURE_AFTER, T("Sütun temizliği sonrası", "After column cleanup"))]:
+                              (b, FEATURE_AFTER, T("Kimlik sütunları silindikten sonra (hâlâ aynı gün)", "After removing ID columns (still same-day)"))]:
         with col.container(border=True):
             st.subheader(title)
             st.plotly_chart(px.bar(frame.sort_values("Önem"), x="Önem", y="Özellik", orientation="h"), use_container_width=True)
