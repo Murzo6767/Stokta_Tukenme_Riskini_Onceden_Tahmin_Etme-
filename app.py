@@ -186,7 +186,8 @@ if page == 0:
                 table.append({
                     T("Süre", "Period"): f"{h} {T('gün', 'day')}",
                     T("Tahmini risk", "Predicted risk"): pct(item[f"risk_{h}"]),
-                    T("Durum", "Status"): level(item[f"risk_{h}"])[0],
+                    T("Durum", "Status"): {"#c9404d": "🔴 ", "#d97706": "🟠 ", "#15803d": "🟢 "}[level(item[f"risk_{h}"])[1]]
+                    + level(item[f"risk_{h}"])[0],
                     T("Gerçekte", "What happened"): happened(item[f"actual_stockout_{h}"]),
                     T("Tahmini satış", "Predicted sales"): num(item[f"demand_{h}"]),
                     T("Gerçek satış", "Actual sales"): "—" if pd.isna(sales) else num(sales, 0),
@@ -218,6 +219,20 @@ if page == 0:
                 with k[2].container(border=True):
                     st.metric(T("Son kullanıma kalan", "Days to expiry"),
                               f"{int(item['Days_To_Expiry'])} {T('gün', 'days')}" if has_expiry else T("Yok", "None"))
+
+            with st.container(border=True):
+                st.markdown(T("**Tahmini ve gerçek satış (adet)**", "**Predicted vs actual sales (units)**"))
+                periods = [f"{h} {T('gün', 'day')}" for h in HORIZONS]
+                sales_fig = go.Figure()
+                for label, column, shade in [(T("Tahmin", "Predicted"), "demand", "#0284c7"),
+                                             (T("Gerçek", "Actual"), "actual_sales", "#94a3b8")]:
+                    values = [None if pd.isna(item[f"{column}_{h}"]) else float(item[f"{column}_{h}"]) for h in HORIZONS]
+                    sales_fig.add_trace(go.Bar(x=periods, y=values, name=label, marker_color=shade,
+                                               text=["" if v is None else f"{v:.0f}" for v in values],
+                                               textposition="outside"))
+                sales_fig.update_layout(height=300, barmode="group", margin=dict(l=10, r=10, t=30, b=10),
+                                        legend=dict(orientation="h", y=1.15))
+                st.plotly_chart(sales_fig, use_container_width=True)
 
             prefix = f"{item['Store_ID']}_{item['Product_ID']}_{day:%Y%m%d}_"
             saved = {"stock": int(item["Closing_Inventory_Units"]), "rate": rate0,
