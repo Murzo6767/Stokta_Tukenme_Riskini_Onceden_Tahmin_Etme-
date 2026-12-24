@@ -11,6 +11,6 @@ Features use only what is known at the end of day t. Targets are the next 1, 3, 
 Chronological 80/20 split with a gap as long as the forecast period. Products without an expiry date are not used in training.
 
 ## Results
-Run the notebook, then upload the contents of `report_results.zip` into a `results/` folder here. The dashboard's model comparison page shows these files.
+The notebook saves its tables and predictions in `results/`. The dashboard reads those files and shows each prediction next to what actually happened; it does not train models itself.
 
 The other notebooks are earlier experiments and are not the source of the report's results.
