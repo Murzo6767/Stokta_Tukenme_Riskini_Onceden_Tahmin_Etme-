@@ -1,0 +1,10 @@
+{
+  "rows": 78432,
+  "products": 86,
+  "cutoff": "2025-07-09",
+  "train_rows_7d": 60544,
+  "test_rows": 15480,
+  "stockout_rate_daily": 0.0425,
+  "sklearn": "1.6.1",
+  "xgboost": "3.4.1"
+}
